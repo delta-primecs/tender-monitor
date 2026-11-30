@@ -11,7 +11,12 @@ def pull(body, label):
     while True:
         for t in range(4):
             try:
-                r = S.post(f"{KH}?page={page}", json=body, timeout=60); r.raise_for_status(); d = r.json(); break
+                r = S.post(f"{KH}?page={page}", json=body, timeout=60)
+                if r.status_code == 404:          # ΚΗΜΔΗΣ answers 404 for "no results"
+                    return out, 0
+                if r.status_code == 400:
+                    print("  400", label, r.text[:300]); return out, None
+                r.raise_for_status(); d = r.json(); break
             except Exception as e:
                 print("  retry", label, page, e); time.sleep(10 * (t + 1))
         else:
@@ -23,7 +28,7 @@ def pull(body, label):
 
 allc = {}
 for shape in ([org], [{"key": org}], [int(org)]):
-    got, tot = pull({"organizations": shape, "dateFrom": f"{y0}-01-01", "dateTo": f"{y0}-03-31"}, "probe")
+    got, tot = pull({"organizations": shape, "dateFrom": "2025-01-01", "dateTo": "2025-12-31"}, "probe")
     keys = {str((c.get("organization") or {}).get("key")) for c in got}
     print("organizations shape", json.dumps(shape), "→ total", tot, "org keys", list(keys)[:5])
     if got and keys == {org}:
