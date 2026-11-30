@@ -213,13 +213,15 @@ POSITIVE_KEYWORDS = {
     "DPO / Προστασία δεδομένων": [
         "dpo", "προστασία δεδομ", "προστασια δεδομ", "γκπδ", "gdpr",
         "προστασ προσωπικ", "υπεύθυν προστασ", "υπευθυν προστασ",
+        "υπευθυν προσωπικ δεδομ", "κανονισμ προστασ", "εκτιμησ αντικτυπ",
     ],
     "Συμμόρφωση / Whistleblowing": [
-        "συμμόρφωσ", "συμμορφωσ", "καταγγελ", "whistleblow",
+        "συμμόρφωσ", "συμμορφωσ", "καταγγελ", "whistleblow", "αναφορ παραβιασ",
         "ν.4990", "ν. 4990", "4990/2022", "δίαυλοι", "διαυλοι",
     ],
     "Λογιστικές υπηρεσίες": [
         "λογιστ", "τήρηση βιβλί", "τηρηση βιβλι", "λογιστήρι", "λογιστηρι",
+        "διπλογραφ", "καταρτισ οικονομικ καταστασ", "συνταξ οικονομικ καταστασ",
     ],
     "Φορολογικές υπηρεσίες": [
         "φορολογ", "φπα", "φ.π.α", "μισθοδοσ",
@@ -295,8 +297,10 @@ TITLE_DECIDES = [
                                         "ελεγχ οικ καταστασ", "ελεγχ των οικ καταστασ", "ελεγχ ισολογισμ",
                                         "υποχρεωτικ ελεγχ", "τακτικ ελεγχ", "οικονομικ ελεγχ"]),
     ("Εσωτερικός έλεγχος", ["εσωτερικ ελεγχ", "εσωτερικ ελεγκτ", "internal audit"]),
-    ("DPO / Προστασία δεδομένων", ["dpo", "gdpr", "γκπδ", "προστασ προσωπικ δεδομ", "υπευθυν προστασ", "679/2016"]),
-    ("Κυβερνοασφάλεια", ["κυβερνοασφαλ", "nis2", "nis 2", "5160/2024", "endpoint protection", "edr"]),
+    ("DPO / Προστασία δεδομένων", ["dpo", "gdpr", "γκπδ", "προστασ προσωπικ δεδομ", "υπευθυν προστασ", "679/2016",
+                                    "υπευθυν προσωπικ δεδομ", "κανονισμ προστασ δεδομ",
+                                    "κανονισμ προστασ προσωπικ", "εκτιμησ αντικτυπ"]),
+    ("Κυβερνοασφάλεια", ["κυβερνοασφαλ", "κυβερνοεπιθ", "nis2", "nis 2", "5160/2024", "endpoint protection", "edr"]),
     ("Μισθοδοσία", ["μισθοδοσ"]),
     ("Συμμόρφωση / Whistleblowing", ["whistleblow", "4990/2022", "αναφορ παραβιασ", "υπευθυν παραλαβ"]),
 ]
@@ -309,6 +313,25 @@ def title_service(subject):
         return None
     for svc, rx in _DECIDE:
         if any(r.search(t) for r in rx) and not any(r.search(t) for r in _negs(svc)):
+            return svc
+    return None
+
+
+# When only umbrella CPVs are present, the title may still name one of our
+# services — most specific first. ("λογιστικής υποστήριξης" on 79200000-6.)
+TITLE_FALLBACK_ORDER = [
+    "Διαχείριση κινδύνων", "Συμμόρφωση / Whistleblowing", "Λογιστικές υπηρεσίες",
+    "Φορολογικές υπηρεσίες", "Οικονομικός έλεγχος / Ορκωτοί", "Χαρτογράφηση / Οργάνωση",
+    "Επιχειρηματική / οικονομική συμβουλευτική",
+]
+
+
+def title_any(subject):
+    ts = title_service(subject)
+    if ts:
+        return ts
+    for svc in TITLE_FALLBACK_ORDER:
+        if subject_check(subject, svc) == "confirmed":
             return svc
     return None
 
@@ -341,7 +364,7 @@ def classify(subject, codes):
     if not svc:
         # a gated umbrella CPV may still be ours if the title names a service
         if any(c in TITLE_GATED_CPVS for c in codes):
-            svc = title_service(subject)
+            svc = title_any(subject)
         if not svc:
             return None, None
     ts = title_service(subject)

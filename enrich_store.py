@@ -169,7 +169,11 @@ def tidy(store, stats):
     impossible end dates (end before signing) set aside, not trusted."""
     for r in store.values():
         subj, svc = r.get("subject"), r.get("service")
-        if subj and svc and not r.get("cpvs"):
+        if r.get("cpvs"):                       # we know its CPVs → current rules
+            nsvc, nchk = ing.classify(subj, r["cpvs"])
+            reclassify_from_source(r, {"cpvs": r["cpvs"], "service": nsvc,
+                                       "subject_check": nchk}, stats)
+        elif subj and svc:
             ts = ing.title_service(subj)
             if ts and ts != svc:
                 r["service"] = svc = ts; stats.inc("service changed (title, offline)")
