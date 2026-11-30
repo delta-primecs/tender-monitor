@@ -42,3 +42,7 @@ for y in range(y0, 2027):
         for c in got: allc[c.get("referenceNumber")] = c
 json.dump(list(allc.values()), open(f"org_{org}.json", "w"), ensure_ascii=False)
 print("TOTAL", len(allc))
+import base64, gzip
+blob = base64.b64encode(gzip.compress(json.dumps(list(allc.values()), ensure_ascii=False).encode())).decode()
+for i in range(0, len(blob), 8000):
+    print("B64|" + blob[i:i + 8000])
