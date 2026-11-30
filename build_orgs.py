@@ -65,6 +65,26 @@ NAME_INCOMPATIBLE = {
 }
 
 
+def dup_value(r):
+    """Look-alike with a DIFFERENT amount → [adam, value, signed, hint] or 0."""
+    dv = r.get("dup_value")
+    if not dv:
+        return 0
+    o = dv[0]
+    try:
+        a, b = float(r.get("value") or 0), float(o.get("value") or 0)
+        q = max(a, b) / min(a, b) if min(a, b) > 0 else 0
+    except (TypeError, ValueError):
+        q = 0
+    hint = ""
+    for vat in (1.24, 1.17, 1.13, 1.06):
+        if q and abs(q - vat) < 0.005:
+            hint = f"διαφορά = ΦΠΑ {round((vat - 1) * 100)}% (με / χωρίς ΦΠΑ)"
+    if q and any(abs(q - k) / k < 0.005 for k in (10, 100, 1000)):
+        hint = "πιθανό λάθος υποδιαστολής"
+    return [o.get("adam") or "", round(b, 2), o.get("signed") or "", hint]
+
+
 def _plain(s):
     import unicodedata
     return "".join(ch for ch in unicodedata.normalize("NFD", (s or "").lower())
@@ -173,6 +193,7 @@ def main():
             1 if firm_incompatible(r.get("holder"), r["service"], r.get("subject_check")) else 0,
             r.get("end_est") or "",
             1 if r.get("source") == "title" else 0,
+            dup_value(r),
         ])
 
     data = {
@@ -359,7 +380,7 @@ const norm = s => (s||"").toUpperCase().normalize("NFD").replace(/[̀-ͯ]/g,"");
 const median = a => { if(!a.length) return null; const b=[...a].sort((x,y)=>x-y); const m=b.length>>1; return b.length%2?b[m]:(b[m-1]+b[m])/2; };
 
 // ── per-org model ──────────────────────────────────────────────────────────
-const C = D.c.map(r=>({o:r[0],s:r[1],h:r[2],v:r[3],sg:r[4],e:r[5],a:r[6],si:r[7],chk:r[8],am:r[9],subj:r[10],fw:r[11],es:r[12],ti:r[13]}));
+const C = D.c.map(r=>({o:r[0],s:r[1],h:r[2],v:r[3],sg:r[4],e:r[5],a:r[6],si:r[7],chk:r[8],am:r[9],subj:r[10],fw:r[11],es:r[12],ti:r[13],dv:r[14]}));
 const doubtful = c => c.chk===2 || c.fw===1;   // title contradicts CPV, or firm name contradicts service
 const ORGS = D.orgs.map((o,i)=>({i, k:o.k, name:o.n, type:o.t, region:D.reg[o.r]||"", n:norm(o.n), cs:[]}));
 C.forEach(c=>ORGS[c.o].cs.push(c));
@@ -687,7 +708,7 @@ function viewHist(o){
   return `<div class="sec"><div class="sech">Ιστορικό συμβάσεων · ${cs.length}</div>
     <table class="grid"><thead><tr><th>Υπογραφή</th><th>Υπηρεσία</th><th>Ανάδοχος / τίτλος</th><th class="num">Αξία €</th><th>Λήξη</th><th></th></tr></thead><tbody>
     ${cs.map(c=>`<tr><td style="white-space:nowrap">${fmtD(c.sg)}</td><td>${esc(D.svc[c.s])}
-        ${c.chk===2?'<div><span class="pill p-warn">⚠ τίτλος αντίθετος</span></div>':""}${c.fw?'<div><span class="pill p-warn">⚠ επωνυμία αναδόχου</span></div>':""}${c.ti?'<div><span class="pill p-old" title="Βρέθηκε από τον τίτλο — το ΚΗΜΔΗΣ την έχει με άλλο CPV">βρέθηκε από τίτλο</span></div>':""}${c.am?'<div><span class="pill p-old">ΠΑΡΑΤΑΣΗ</span></div>':""}</td>
+        ${c.chk===2?'<div><span class="pill p-warn">⚠ τίτλος αντίθετος</span></div>':""}${c.fw?'<div><span class="pill p-warn">⚠ επωνυμία αναδόχου</span></div>':""}${c.ti?'<div><span class="pill p-old" title="Βρέθηκε από τον τίτλο — το ΚΗΜΔΗΣ την έχει με άλλο CPV">βρέθηκε από τίτλο</span></div>':""}${c.am?'<div><span class="pill p-old">ΠΑΡΑΤΑΣΗ</span></div>':""}${c.dv?`<div><span class="pill p-warn" title="Ίδιος φορέας, θέμα και ανάδοχος, άλλο ποσό — δεν ενώθηκαν. Έλεγξε ποιο ισχύει.">⚠ ίδια σύμβαση με άλλο ποσό: ${fmtEur(c.dv[1])} € · ${c.dv[2]} · ${c.dv[0]}${c.dv[3]?" — "+c.dv[3]:""}</span></div>`:""}</td>
       <td><a class="ext" href="contractors.html?q=${encodeURIComponent(D.hold[c.h])}">${esc(D.hold[c.h])}</a>
         ${c.subj?`<div class="subject-line">${esc(c.subj)}</div>`:""}</td>
       <td class="num">${fmtEur(c.v)}</td><td style="white-space:nowrap">${c.e?fmtD(c.e):(c.es?'≈ '+fmtD(c.es)+'<div class="sub2">από κείμενο</div>':'—')}</td>
