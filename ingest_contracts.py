@@ -23,6 +23,8 @@ Run locally (first backfill) or let GitHub Actions do it.
 
 import os
 import json
+import re
+import unicodedata
 import time
 from datetime import date, datetime, timedelta
 
@@ -43,13 +45,13 @@ SERVICES = {
     "Οικονομικός έλεγχος / Ορκωτοί": ["79212100-4", "79212300-6"],
     "Διαχείριση κινδύνων": ["71317000-3", "71700000-5", "79212400-7"],
     "Συμμόρφωση / Whistleblowing": ["79410000-1"],
-    "DPO / Προστασία δεδομένων": ["79417000-0"],
+    "DPO / Προστασία δεδομένων": ["79417000-0", "72322000-8"],
     "Χαρτογράφηση / Οργάνωση": ["79411000-8", "72221000-0"],
     # ── CYBERSECURITY / NIS 2  (ν.5160/2024) ─────────────────────────
     # These CPVs are umbrella/IT codes — a bare CPV match would flood the
     # feed with generic IT contracts (the Ταναγράς problem). They are
     # TITLE-GATED below: tagged cyber ONLY if the title confirms it.
-    "Κυβερνοασφάλεια": ["72220000-3", "72810000-1", "48730000-4"],
+    "Κυβερνοασφάλεια": ["72220000-3", "72810000-1", "48730000-4", "48732000-8"],
     # ── ACCOUNTING & TAX (alliance) ──────────────────────────────────
     "Λογιστικές υπηρεσίες": ["79210000-9", "79211000-6", "79211100-7", "79211110-3", "79211120-6"],
     "Φορολογικές υπηρεσίες": ["79221000-9", "79222000-6"],
@@ -65,7 +67,18 @@ SERVICE_OF = {c: s for s, v in SERVICES.items() for c in v}
 # title doesn't confirm, we keep looking at the other CPVs and otherwise leave
 # the contract untagged — it never enters the feed. Same philosophy as the
 # subject_check badges, but applied at ingest so generic IT noise never lands.
-TITLE_GATED_CPVS = {"72220000-3", "72810000-1", "48730000-4"}
+TITLE_GATED_CPVS = {
+    # IT umbrella codes (cyber)
+    "72220000-3", "72810000-1", "48730000-4", "48732000-8",
+    # data management (DPO) — mostly IT
+    "72322000-8",
+    # Generic consulting umbrellas. Audit 2026-11-30 (Δήμος Δυτικής Σάμου):
+    # 79410000-1 tagged 28 contracts as "Συμμόρφωση" — all were engineering
+    # dossiers for church restoration / funding applications. 71317000-3 put
+    # water-tank chlorination under "Διαχείριση κινδύνων" (Ωρωπός).
+    "79410000-1", "79411000-8", "72221000-0", "71317000-3", "71700000-5",
+    "79200000-6", "79220000-2",
+}
 UNIT_DAYS = {"1": 1.0, "2": 7.0, "3": 30.4, "4": 365.25}
 
 SESSION = requests.Session()
@@ -189,9 +202,11 @@ POSITIVE_KEYWORDS = {
         "iso 27001", "27001", "soc ", "κέντρο επιχειρ ασφάλ",
         "έλεγχος πληροφοριακ", "ελεγχος πληροφοριακ", "έλεγχο πληροφοριακ",
         "ελεγχο πληροφοριακ", "audit πληροφοριακ", "it audit", "computer audit",
+        "endpoint protection", "edr", "firewall", "antivirus", "προστασ τερματικ",
     ],
     "Οικονομικός έλεγχος / Ορκωτοί": [
         "οικονομικ έλεγχ", "οικονομικ ελεγχ", "ορκωτ", "χρηματοοικονομικ έλεγχ",
+        "ελεγχ οικονομικ καταστασ", "ελεγχ των οικονομικ καταστασ", "ελεγχ ισολογισμ",
         "financial audit", "statutory audit", "ελεγκτικές υπηρεσίες",
         "ελεγκτικες υπηρεσιες", "ελεγκτ", "λογιστ",
     ],
@@ -233,45 +248,115 @@ NEGATIVE_KEYWORDS = [
     "διαφήμισ", "διαφημισ", "εκδήλωσ", "εκδηλωσ", "εγκαινί", "εγκαινι",
     # Building maintenance (specific, to avoid catching "συντήρηση λογισμικού"→already caught)
     "συντήρησ κτιρι", "συντηρησ κτιρι",
+    # Works / engineering dossiers that ride on generic consulting CPVs
+    "κατεδαφισ", "ετοιμορροπ", "στεγαστικ συνδρομ", "αρση κινδυν", "σεισμοπλ",
+    "χλωριωσ", "κλαδεμ", "αποχιονισ", "μελετ στατικ", "τοπογραφ",
 ]
+# IT words are negative for every service EXCEPT cybersecurity, where
+# software/systems are the point (EDR, firewalls, ISMS tools).
+IT_NEGATIVES = {"λογισμικ", "software", "hardware", "εφαρμογ πληροφορικ",
+                "πληροφοριακό σύστημα", "πληροφοριακο συστημα", "μηχανογραφ"}
+
+
+def _fold(t):
+    """lower-case, strip Greek accents/diaeresis, collapse whitespace."""
+    t = unicodedata.normalize("NFD", (t or "").lower())
+    t = "".join(c for c in t if unicodedata.category(c) != "Mn")
+    return " ".join(t.split())
+
+
+def _pattern(kw):
+    """Keyword → regex. Each space-separated stem may carry any ending
+    ("προστασ προσωπικ" matches "προστασίας προσωπικών"), and a keyword that
+    starts with a letter must start a word ("κινδυν" ≠ "επικινδυνως")."""
+    k = _fold(kw)
+    lead = r"(?<!\w)" if k[:1].isalnum() else ""
+    parts = [re.escape(p) for p in k.strip().split(" ")]
+    body = r"\w*\W+".join(parts)
+    if kw.endswith(" "):
+        body += r"\W"
+    if kw.startswith(" "):
+        body = r"\W" + body
+    return lead + body
+
+
+_POS = {svc: [re.compile(_pattern(k)) for k in kws] for svc, kws in POSITIVE_KEYWORDS.items()}
+_NEG = [re.compile(_pattern(k)) for k in NEGATIVE_KEYWORDS]
+_NEG_NON_IT = [re.compile(_pattern(k)) for k in NEGATIVE_KEYWORDS if k not in IT_NEGATIVES]
+
+
+def _negs(service):
+    return _NEG_NON_IT if service == "Κυβερνοασφάλεια" else _NEG
+
+# A title that names one of these services outright decides the service,
+# whatever CPV the buyer picked (e.g. ορκωτός ελεγκτής filed under 79211000-6).
+TITLE_DECIDES = [
+    ("Οικονομικός έλεγχος / Ορκωτοί", ["ορκωτ", "ελεγχ οικονομικ καταστασ", "ελεγχ των οικονομικ καταστασ",
+                                        "ελεγχ οικ καταστασ", "ελεγχ των οικ καταστασ", "ελεγχ ισολογισμ",
+                                        "υποχρεωτικ ελεγχ", "τακτικ ελεγχ", "οικονομικ ελεγχ"]),
+    ("Εσωτερικός έλεγχος", ["εσωτερικ ελεγχ", "εσωτερικ ελεγκτ", "internal audit"]),
+    ("DPO / Προστασία δεδομένων", ["dpo", "gdpr", "γκπδ", "προστασ προσωπικ δεδομ", "υπευθυν προστασ", "679/2016"]),
+    ("Κυβερνοασφάλεια", ["κυβερνοασφαλ", "nis2", "nis 2", "5160/2024", "endpoint protection", "edr"]),
+    ("Μισθοδοσία", ["μισθοδοσ"]),
+    ("Συμμόρφωση / Whistleblowing", ["whistleblow", "4990/2022", "αναφορ παραβιασ", "υπευθυν παραλαβ"]),
+]
+_DECIDE = [(svc, [re.compile(_pattern(k)) for k in kws]) for svc, kws in TITLE_DECIDES]
+
+
+def title_service(subject):
+    t = _fold(subject)
+    if not t:
+        return None
+    for svc, rx in _DECIDE:
+        if any(r.search(t) for r in rx) and not any(r.search(t) for r in _negs(svc)):
+            return svc
+    return None
 
 
 def subject_check(subject, service):
     """Classify subject vs tagged service. Non-destructive annotation only."""
     if not subject:
         return "unverified"
-    s = subject.lower()
-    s = " ".join(s.split())
+    t = _fold(subject)
     # Negative signal wins — strongest indication the CPV mislabeled it
-    for kw in NEGATIVE_KEYWORDS:
-        if kw in s:
-            return "mismatch"
-    # Positive signal confirms
-    for kw in POSITIVE_KEYWORDS.get(service, []):
-        if kw in s:
-            return "confirmed"
+    if any(r.search(t) for r in _negs(service)):
+        return "mismatch"
+    if any(r.search(t) for r in _POS.get(service, [])):
+        return "confirmed"
     return "unverified"
+
+
+def classify(subject, codes):
+    """Service for a contract from its title + CPV codes.
+    Returns (service, subject_check) or (None, None) when it is not ours."""
+    svc = None
+    for code in codes:
+        cand = SERVICE_OF.get(code)
+        if not cand:
+            continue
+        if code in TITLE_GATED_CPVS and subject_check(subject, cand) != "confirmed":
+            continue
+        svc = cand
+        break
+    if not svc:
+        # a gated umbrella CPV may still be ours if the title names a service
+        if any(c in TITLE_GATED_CPVS for c in codes):
+            svc = title_service(subject)
+        if not svc:
+            return None, None
+    ts = title_service(subject)
+    if ts and ts != svc:
+        svc = ts
+    return svc, subject_check(subject, svc)
 
 
 def parse(c):
     det = c.get("contractingDataDetails") or {}
     members = det.get("contractingMembersDataList") or []
     subject = (c.get("title") or c.get("subject") or "").strip() or None
-    service = None
-    for obj in (c.get("objectDetailsList") or []):
-        for cp in (obj.get("cpvs") or []):
-            code = str(cp.get("key", "")).strip()
-            s = SERVICE_OF.get(code)
-            if not s:
-                continue
-            # Title-gated umbrella/IT codes: accept only if the title
-            # positively confirms the service; otherwise keep looking.
-            if code in TITLE_GATED_CPVS and subject_check(subject, s) != "confirmed":
-                continue
-            service = s
-            break
-        if service:
-            break
+    codes = [str(cp.get("key", "")).strip()
+             for obj in (c.get("objectDetailsList") or []) for cp in (obj.get("cpvs") or [])]
+    service, check = classify(subject, codes)
     signed = (c.get("contractSignedDate") or "")[:10] or None
     return {
         "adam": c.get("referenceNumber"),
@@ -288,7 +373,8 @@ def parse(c):
                            (c.get("contractDurationUnitOfMeasure") or {}).get("key")),
         "subject": subject,
         "amendment": is_amendment(subject),
-        "subject_check": subject_check(subject, service),
+        "subject_check": check or "unverified",
+        "cpvs": codes,
     }
 
 

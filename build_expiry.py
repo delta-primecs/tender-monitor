@@ -38,7 +38,7 @@ def collect():
             if not line:
                 continue
             r = json.loads(line)
-            if r.get("superseded_by") or r.get("subject_check") == "mismatch":
+            if r.get("superseded_by") or r.get("excluded") or r.get("subject_check") == "mismatch":
                 continue
             end = (r.get("end") or "")[:10]
             if not end or not (today <= end <= forward):

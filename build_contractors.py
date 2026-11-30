@@ -27,7 +27,7 @@ def load_store():
                 r = json.loads(line)
             except Exception:
                 continue
-            if r.get("holder") and not r.get("superseded_by"):
+            if r.get("holder") and not r.get("superseded_by") and not r.get("excluded"):
                 rows.append({
                     "holder": r.get("holder"),
                     "org": r.get("org"),

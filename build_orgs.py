@@ -116,7 +116,7 @@ def main():
                 r = json.loads(line)
             except Exception:
                 continue
-            if r.get("superseded_by"):
+            if r.get("superseded_by") or r.get("excluded"):
                 continue  # republication — the newer record is kept
             if not r.get("orgkey") or not r.get("service"):
                 continue

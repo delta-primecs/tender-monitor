@@ -140,14 +140,60 @@ class Stats(dict):
         self[k] = self.get(k, 0) + n
 
 
+def reclassify_from_source(old, p, stats):
+    """Apply the CURRENT rules (ingest_contracts.classify) to a record we
+    already hold, using what ΚΗΜΔΗΣ returns now. Never deletes: a record that
+    is no longer ours gets `excluded` (every builder skips it)."""
+    changed = old.get("cpvs") != p["cpvs"]
+    old["cpvs"] = p["cpvs"]
+    svc, chk = p.get("service"), p.get("subject_check")
+    if not svc and old.get("source") == "title" and \
+            ing.subject_check(old.get("subject"), old.get("service")) == "confirmed":
+        svc, chk = old["service"], "confirmed"          # the title net found it
+    if not svc:
+        if not old.get("excluded"):
+            old["excluded"] = "umbrella CPV, title does not confirm"
+            stats.inc("excluded (not ours on current rules)"); changed = True
+        return changed
+    if old.pop("excluded", None):
+        stats.inc("re-included"); changed = True
+    if old.get("service") != svc:
+        stats.inc(f"service changed"); old["service"] = svc; changed = True
+    if old.get("subject_check") != chk:
+        old["subject_check"] = chk; changed = True
+    return changed
+
+
+def tidy(store, stats):
+    """Offline pass: current rules on records the rescan did not touch, and
+    impossible end dates (end before signing) set aside, not trusted."""
+    for r in store.values():
+        subj, svc = r.get("subject"), r.get("service")
+        if subj and svc and not r.get("cpvs"):
+            ts = ing.title_service(subj)
+            if ts and ts != svc:
+                r["service"] = svc = ts; stats.inc("service changed (title, offline)")
+            chk = ing.subject_check(subj, svc)
+            if chk != r.get("subject_check"):
+                r["subject_check"] = chk; stats.inc("subject_check updated (offline)")
+        e, s = r.get("end"), r.get("signed")
+        if e and s and e < s:
+            r["end_bad"] = e; r["end"] = None; stats.inc("end before signing → set aside")
+
+
 def merge(store, p, fps, stats, *, source=None):
     """Enrich an existing record or add a new one. Returns True if changed."""
     adam = p.get("adam")
-    if not adam or not p.get("service"):
+    if not adam:
         return False
     old = store.get(adam)
-    if old:
+    if old and p.get("cpvs") is not None:
+        changed = reclassify_from_source(old, p, stats)
+    elif old:
         changed = False
+    if not p.get("service"):
+        return bool(old) and changed
+    if old:
         if not old.get("subject") and p.get("subject"):
             old["subject"] = p["subject"]
             old["amendment"] = p.get("amendment", False)
@@ -262,8 +308,9 @@ def phase_c(store, stats):
 
 
 def gaps(store):
-    live = [r for r in store.values() if not r.get("superseded_by")]
+    live = [r for r in store.values() if not r.get("superseded_by") and not r.get("excluded")]
     return {"records": len(live),
+            "excluded": sum(1 for r in store.values() if r.get("excluded")),
             "no subject": sum(1 for r in live if not r.get("subject")),
             "no end": sum(1 for r in live if not r.get("end")),
             "before 2023": sum(1 for r in live if (r.get("signed") or "9")[:4] < "2023")}
@@ -276,6 +323,10 @@ def main():
     fps = {fingerprint(r) for r in store.values() if not r.get("superseded_by")}
     stats = Stats()
 
+    if mode == "--reclassify":
+        start = date(int(sys.argv[2]), 1, 1) if len(sys.argv) > 2 else date(2019, 1, 1)
+        phase_a(store, fps, start, stats)
+        checkpoint(store, "reclassify done")
     if mode in ("--full", "--recent"):
         start = FULL_FROM if mode == "--full" else date.today() - timedelta(days=RECENT_DAYS)
         if mode == "--full" and len(sys.argv) > 2:
@@ -287,7 +338,9 @@ def main():
         checkpoint(store, "CPV rescan done")
         phase_b(store, fps, start, stats)
         checkpoint(store, "title net done")
-    phase_c(store, stats)
+    if mode != "--reclassify":
+        phase_c(store, stats)
+    tidy(store, stats)
     ing.save_store(store)
 
     after = gaps(store)
