@@ -5,10 +5,17 @@ name: Pipeline (ingest + all pages)
 # allows ~500 builds/month. The old setup (8 workflows, each pushing on its
 # own) made ~16 pushes/day ≈ 490/month — right at the limit. This makes 3/day.
 #
-# Times are UTC (GitHub cron has no time zones):
-#   02:11 UTC = 04:11 Athens (winter) / 05:11 (summer)
-#   04:11 UTC = 06:11 Athens (winter) / 07:11 (summer)  ← fresh before calls
-#   17:11 UTC = 19:11 Athens (winter) / 20:11 (summer)
+# Schedule — why hourly + a gate (03/12/2026):
+# GitHub silently DROPS or delays scheduled runs under load. With 3 fixed
+# slots a day we got 1 run/day, hours late (the site said "παλαιώνει").
+# Now GitHub wakes the workflow every hour at :37 and a tiny gate job
+# decides whether to build:
+#   · last pipeline update ≥ 5 h ago                → build
+#   · 06:00–08:59 Athens and last update ≥ 2 h ago   → build (fresh before calls)
+#   · otherwise                                      → stop in seconds, no push
+# A dropped wake-up just means the next hour does it. ~4 builds/day max,
+# so Cloudflare stays far below its ~500 builds/month. Manual "Run workflow"
+# always builds.
 #
 # Each step has continue-on-error + its own time limit: one failing or hung
 # page (the old Expiry crawl once took 70 min) does not stop the others, and whatever was
@@ -16,7 +23,7 @@ name: Pipeline (ingest + all pages)
 # (Build News, Build Account Map, …) still exist for manual "Run workflow".
 on:
   schedule:
-    - cron: "11 2,4,17 * * *"
+    - cron: "37 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -27,7 +34,30 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      run: ${{ steps.age.outputs.run }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 60
+      - id: age
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          last=$(git log -1 --grep='^Pipeline update' --format=%ct || true)
+          now=$(date +%s); age=$(( (now - ${last:-0}) / 3600 ))
+          hour=$(TZ=Europe/Athens date +%-H)
+          run=false
+          if [ "$age" -ge 5 ]; then run=true; fi
+          if [ "$hour" -ge 6 ] && [ "$hour" -le 8 ] && [ "$age" -ge 2 ]; then run=true; fi
+          echo "last update ${age}h ago, Athens hour ${hour} → run=${run}"
+          echo "run=${run}" >> "$GITHUB_OUTPUT"
+
   pipeline:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 170
     steps:
