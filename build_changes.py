@@ -47,6 +47,7 @@ def main():
     os.makedirs("docs", exist_ok=True)
     athens = datetime.now(ZoneInfo("Europe/Athens"))
     html = (TEMPLATE
+            .replace("__TEXTS__", json.dumps(sorted(f[:-5] for f in os.listdir("docs/contracts") if f.endswith(".html")) if os.path.isdir("docs/contracts") else []))
             .replace("__DATA__", json.dumps(events, ensure_ascii=False))
             .replace("__SERVICES__", json.dumps(services_in(events), ensure_ascii=False))
             .replace("__STAMP__", athens.strftime("%d/%m/%Y %H:%M")))
@@ -255,6 +256,8 @@ TEMPLATE = r"""<!doctype html>
 </p>
 <script>
 const EV = __DATA__, SVCS = __SERVICES__;
+// Cloudflare answers a missing file with the home page (200) — ask the list.
+const HAS_TEXT = new Set(__TEXTS__);
 const TODAY = new Date().toISOString().slice(0,10), DAY=86400000;
 let evFilter='all', svcFilter='all', win=0;
 const listEl=document.getElementById('list'), emptyEl=document.getElementById('empty'), qEl=document.getElementById('q');
@@ -279,7 +282,7 @@ function openDetail(e, rowEl){
 
   const url=CONTRACT_BASE+adam+'.html';
   // Check if the pre-generated contract text exists
-  fetch(url, {method:'HEAD'}).then(r=>{
+  Promise.resolve({ok: HAS_TEXT.has(adam)}).then(r=>{
     if(r.ok){
       // exists → load in iframe
       deHead.style.display='flex';

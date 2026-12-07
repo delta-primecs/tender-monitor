@@ -253,7 +253,18 @@ NEGATIVE_KEYWORDS = [
     # Works / engineering dossiers that ride on generic consulting CPVs
     "κατεδαφισ", "ετοιμορροπ", "στεγαστικ συνδρομ", "αρση κινδυν", "σεισμοπλ",
     "χλωριωσ", "κλαδεμ", "αποχιονισ", "μελετ στατικ", "τοπογραφ",
+    # Audit 07/12/2026 (Contractors → Εσωτερικός έλεγχος): subsidy cessions
+    # ("Αλλάζω Συσκευή", 4,8 εκ. €), agreements between public bodies,
+    # own-means decisions, guarding, fibre networks, events.
+    "εκχωρησ", "προγραμματικ συμβασ", "ιδια μεσα", "φυλαξ", "οπτικ ιν", "εγκαινι",
 ]
+# Words that mean "not a service of ours" outright — the contract is dropped,
+# not just flagged. Kept SHORT and specific on purpose: broad words such as
+# "νοσηλευτικ" or "εκδηλωσ" ("πρόσκληση εκδήλωσης ενδιαφέροντος" for
+# ορκωτούς) stay flags only. Checked on the whole store 07/12/2026.
+HARD_NEGATIVES = ["κατασκευ", "ετοιμορροπ", "κατεδαφισ", "στεγαστικ συνδρομ", "χλωριωσ",
+                  "κλαδεμ", "αποχιονισ", "τοπογραφ", "εκχωρησ ειδ", "εκχωρησ δικαιωμ",
+                  "ιδια μεσα", "φυλαξ", "οπτικ ιν", "εγκαινι"]
 # IT words are negative for every service EXCEPT cybersecurity, where
 # software/systems are the point (EDR, firewalls, ISMS tools).
 IT_NEGATIVES = {"λογισμικ", "software", "hardware", "εφαρμογ πληροφορικ",
@@ -349,9 +360,30 @@ def subject_check(subject, service):
     return "unverified"
 
 
+_HARD = [re.compile(_pattern(k)) for k in HARD_NEGATIVES]
+
+
+def names_our_service(subject):
+    """The title itself names one of our services (negatives ignored):
+    'υπηρεσία εσωτερικού ελέγχου για το έργο κατασκευής…' is still ours."""
+    t = _fold(subject)
+    return any(r.search(t) for rx in _POS.values() for r in rx) or \
+        any(r.search(t) for _, rx in _DECIDE for r in rx)
+
+
+def hard_negative(subject):
+    """A non-IT negative (works, events, subsidies, guarding …): the contract
+    is not a service of ours whatever its CPV. IT words alone stay a flag,
+    because payroll / accounting contracts often mention software."""
+    t = _fold(subject)
+    return any(r.search(t) for r in _HARD)
+
+
 def classify(subject, codes):
     """Service for a contract from its title + CPV codes.
     Returns (service, subject_check) or (None, None) when it is not ours."""
+    if subject and hard_negative(subject) and not names_our_service(subject):
+        return None, None
     svc = None
     for code in codes:
         cand = SERVICE_OF.get(code)

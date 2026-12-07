@@ -114,7 +114,13 @@ def main():
     rows = load_store()
     os.makedirs("docs", exist_ok=True)
     athens = datetime.now(ZoneInfo("Europe/Athens"))
+    # Which contracts already have a readable text page. Asked up front because
+    # Cloudflare Pages answers a missing file with the home page (200), so a
+    # HEAD check showed the Tender Radar dashboard in the side pane.
+    have = sorted(f[:-5] for f in os.listdir("docs/contracts") if f.endswith(".html")) \
+        if os.path.isdir("docs/contracts") else []
     html = (TEMPLATE
+            .replace("__TEXTS__", json.dumps(have))
             .replace("__DATA__", json.dumps(rows, ensure_ascii=False))
             .replace("__STAMP__", athens.strftime("%d/%m/%Y %H:%M")))
     with open(OUT, "w", encoding="utf-8") as f:
@@ -392,6 +398,7 @@ TEMPLATE = r"""<!doctype html>
 </p>
 <script>
 const ROWS = __DATA__;
+const HAS_TEXT = new Set(__TEXTS__);
 const qEl=document.getElementById('q'), body=document.getElementById('body'),
       empty=document.getElementById('empty'), dl=document.getElementById('dl');
 const profile=document.getElementById('profile');
@@ -688,13 +695,11 @@ function openContract(tr){
   deEmpty.style.display='none';
   paneOpen();
   const url='contracts/'+adam+'.html';
-  fetch(url,{method:'HEAD'}).then(r=>{
-    deHead.style.display='flex';
-    document.getElementById('dh-adam').textContent=adam;
-    if(r.ok){
-      deFrame.style.display='block'; deMiss.style.display='none'; deFrame.src=url;
-    } else { showMiss(); }
-  }).catch(showMiss);
+  deHead.style.display='flex';
+  document.getElementById('dh-adam').textContent=adam;
+  if(HAS_TEXT.has(adam)){
+    deFrame.style.display='block'; deMiss.style.display='none'; deFrame.src=url;
+  } else { deFrame.removeAttribute('src'); showMiss(); }
   function showMiss(){
     deHead.style.display='flex';
     document.getElementById('dh-adam').textContent=adam;
