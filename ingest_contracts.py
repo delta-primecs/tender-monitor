@@ -388,6 +388,7 @@ def parse(c):
         "region": (c.get("nutsCode") or {}).get("value"),
         "service": service,
         "holder": " / ".join(n for m in members if (n := m.get("name"))) or None,
+        "holder_vat": " / ".join(v for m in members if (v := str(m.get("vatNumber") or "").strip())) or None,
         "signer": (det.get("signers") or {}).get("value"),
         "value": c.get("contractBudget") or c.get("totalCostWithoutVAT") or 0,
         "signed": signed,

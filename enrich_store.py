@@ -146,6 +146,8 @@ def reclassify_from_source(old, p, stats):
     is no longer ours gets `excluded` (every builder skips it)."""
     changed = old.get("cpvs") != p["cpvs"]
     old["cpvs"] = p["cpvs"]
+    if p.get("holder_vat") and old.get("holder_vat") != p["holder_vat"]:
+        old["holder_vat"] = p["holder_vat"]; changed = True
     svc, chk = p.get("service"), p.get("subject_check")
     if not svc and old.get("source") == "title" and \
             ing.subject_check(old.get("subject"), old.get("service")) == "confirmed":
