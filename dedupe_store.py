@@ -19,6 +19,9 @@ DIFFERENT amount are never merged: both stay live and carry `dup_value`
   Check   same organisation, subject, contractor, within 31 days, but a
           different amount  →  dup_value on both, nothing merged
 
+  Rule 3  same organisation, subject, contractor, within 31 days, amounts
+          differ by exactly the VAT rate → keep the one WITHOUT VAT
+
 Every run starts from scratch (previous dup marks are cleared first), so
 changing the rule re-applies it to the whole store.
 """
@@ -71,6 +74,7 @@ def main():
     for r in recs:
         if r.pop("dup", None):
             r.pop("superseded_by", None)
+        r.pop("vat_dup", None)
         r.pop("dup_value", None)
 
     def live():
@@ -105,6 +109,29 @@ def main():
             else:
                 keep = r
 
+    # Rule 3 (user's choice, 07/12/2026) — the SAME contract entered once
+    # without and once with VAT (amounts differ by exactly 24/17/13/6 %).
+    # Keep the amount WITHOUT VAT, as ΚΗΜΔΗΣ reports elsewhere.
+    def vat_pair(a, b):
+        x, y = sorted((float(a.get("value") or 0), float(b.get("value") or 0)))
+        # 24 % standard, 17 % islands, 13 % reduced. Not 6 % (books, medicine):
+        # a 6 % gap between two service contracts is coincidence.
+        return x > 0 and any(abs(y / x - k) < 0.005 for k in (1.24, 1.17, 1.13))
+    n3 = 0
+    g4 = collections.defaultdict(list)
+    for r in live():
+        if r.get("subject") and r.get("holder") and not r.get("amendment"):
+            g4[(str(r.get("orgkey")), norm(r.get("subject"))[:60], norm(r.get("holder"))[:8])].append(r)
+    for g in g4.values():
+        for a in g:
+            if a.get("superseded_by"):
+                continue
+            for b in g:
+                if b is a or b.get("superseded_by") or days(a, b) > WINDOW or not vat_pair(a, b):
+                    continue
+                net, gross = (a, b) if float(a.get("value") or 0) < float(b.get("value") or 0) else (b, a)
+                mark(gross, net); gross["vat_dup"] = True; n3 += 1
+
     # Check — same contract look-alike but a DIFFERENT amount: flag, never merge
     g3 = collections.defaultdict(list)
     for r in live():
@@ -125,7 +152,7 @@ def main():
         for r in recs:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
     n_live = sum(1 for r in recs if not r.get("superseded_by") and not r.get("excluded"))
-    print(f"Dedupe (keep newest): rule1 {n1} · rule2 {n2} · different-amount look-alikes "
+    print(f"Dedupe (keep newest): rule1 {n1} · rule2 {n2} · VAT pairs {n3} (kept net) · different-amount look-alikes "
           f"flagged {flagged} · live {n_live}/{len(recs)}")
 
 

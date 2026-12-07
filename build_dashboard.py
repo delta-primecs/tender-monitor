@@ -65,6 +65,57 @@ def title_is_cyber(title):
     return any(k in t for k in CYBER_TITLE_KEYWORDS)
 
 
+# ── Title screen (audit 07/12/2026) ─────────────────────────────────────────
+# The categories come from CPV codes, which buyers often pick badly
+# ("προμήθεια φωτοαντιγραφικού χαρτιού" under accounting CPVs). Same audited
+# rules as the contract store (ingest_contracts), plus:
+#   · supplies of goods are dropped ("προμήθεια …" not followed by υπηρεσιών)
+#   · "Συμβουλευτική" comes from generic consulting codes: when the title
+#     names nothing of ours it is kept but HIDDEN by default (weak=1) behind
+#     a "+N γενική συμβουλευτική" button — tourism promotion, agrifood
+#     centres, works studies… without losing the odd relevant one.
+import re as _re
+import ingest_contracts as ing
+
+GOODS = _re.compile(r"(?<!\w)προμηθει\w*(?!\W+(?:\w+\W+)?υπηρεσ)")
+GENERIC = _re.compile(r"^\W*(προσκλησ\w*|διακηρυξ\w*|προκηρυξ\w*|ζητησ\w* προσφορ\w*|περιληψ\w*)?[\s\w/.-]{0,40}$")
+CONSULT = _re.compile("|".join(ing._pattern(k) for k in [
+    "οικονομικ", "οικον λειτουργ", "χρηματοοικονομ", "λογιστ", "λπγκ", "ipsas", "φορολογ",
+    "προυπολογισ", "εσοδ", "οφειλ", "δημοσι συμβασ", "σε ηλεκτρονικ διαγωνισμ", "εσωτερικ κανονισμ",
+    "οργανογραμμ", "διαδικασι", "iso", "ποιοτητ", "προσωπικ δεδομ", "γενικ διαχειρισ",
+    "διοικητικ υποστηριξ", "υποστηριξ διοικησ", "χρηματοδοτ", "κοστολογ", "τιμολογ",
+    "βιωσιμοτ", "ελκε", "επιχειρησιακ σχεδι", "στρατηγικ σχεδι",
+    "dgo", "υπευθυν χρησ δεδομ", "διακυβερνησ", "ανοικτ διαθεσ δεδομ"]))
+
+
+SVC_CAT = {
+    "Εσωτερικός έλεγχος": "Έλεγχος", "Οικονομικός έλεγχος / Ορκωτοί": "Έλεγχος",
+    "Διαχείριση κινδύνων": "Έλεγχος", "Λογιστικές υπηρεσίες": "Λογιστικά & Φορολογικά",
+    "Φορολογικές υπηρεσίες": "Λογιστικά & Φορολογικά", "Μισθοδοσία": "Λογιστικά & Φορολογικά",
+    "DPO / Προστασία δεδομένων": "Συμβουλευτική", "Συμμόρφωση / Whistleblowing": "Συμβουλευτική",
+    "Χαρτογράφηση / Οργάνωση": "Συμβουλευτική",
+    "Επιχειρηματική / οικονομική συμβουλευτική": "Συμβουλευτική",
+    "Κυβερνοασφάλεια": "Κυβερνοασφάλεια",
+}
+
+
+def screen(title, cats):
+    """→ None to drop, else dict of extra fields (svc, weak, cats).
+    When the title names the service, the category follows the title,
+    not the CPV the buyer picked."""
+    t = ing._fold(title)
+    svc = ing.title_any(title)
+    if svc:
+        return {"svc": svc, "cats": [SVC_CAT.get(svc, cats[0])]}
+    if ing.hard_negative(title) and not ing.names_our_service(title):
+        return None
+    if GOODS.search(t):
+        return None
+    if cats == ["Συμβουλευτική"] and not (GENERIC.match(t) or len(t) < 30 or CONSULT.search(t)):
+        return {"weak": 1}
+    return {}
+
+
 COMPETITIVE_PROCEDURES = {
     "Ανοιχτή διαδικασία", "Κλειστή διαδικασία",
     "Ανταγωνιστική διαδικασία με διαπραγμάτευση", "Ανταγωνιστικός διάλογος",
@@ -132,8 +183,19 @@ def collect():
             if cat not in by_adam[adam]["cats"]:
                 by_adam[adam]["cats"].append(cat)
     today = date.today().isoformat()
-    items = [t for t in by_adam.values()
-             if t.get("deadline") and t["deadline"][:10] >= today]
+    items, dropped, weak = [], 0, 0
+    for t in by_adam.values():
+        if not (t.get("deadline") and t["deadline"][:10] >= today):
+            continue
+        extra = screen(t["s"], t["cats"])
+        if extra is None:
+            dropped += 1
+            continue
+        t.update(extra)
+        weak += bool(extra.get("weak"))
+        items.append(t)
+    print(f"Title screen: dropped {dropped} (goods / works / not ours), "
+          f"{weak} generic consulting hidden by default.")
     items.sort(key=lambda x: x["deadline"] or "9999")
     return items
 
@@ -221,6 +283,9 @@ TEMPLATE = r"""<!doctype html>
        background:var(--page);border:0;padding:6px 11px;cursor:pointer;border-left:1px solid var(--hair2);
        text-transform:uppercase;letter-spacing:.03em}
   .seg button:first-child{border-left:0}
+  .weakbtn{font:inherit;font-family:var(--mono);font-size:11px;color:var(--muted);background:transparent;
+           border:1px dashed var(--hair2);padding:5px 9px;cursor:pointer}
+  .weakbtn[aria-pressed="true"]{color:var(--accent);border-style:solid}
   .seg button:hover{color:var(--text)}
   .seg button[aria-pressed="true"]{background:var(--accent-dim);color:var(--accent)}
   .list{background:var(--card);border:1px solid var(--hair);border-top:0}
@@ -273,6 +338,8 @@ TEMPLATE = r"""<!doctype html>
         <button data-min="10000" aria-pressed="false">10k+</button>
         <button data-min="30000" aria-pressed="false">30k+</button>
       </div>
+      <button class="weakbtn" id="weakbtn" aria-pressed="false"
+        title="Διαγωνισμοί από γενικούς κωδικούς συμβουλευτικής, που ο τίτλος δεν δείχνει δική μας υπηρεσία (τουρισμός, μελέτες έργων, αγροδιατροφή…)"></button>
       <div class="seg">
         <button data-sort="deadline" aria-pressed="true">Λήξη</button>
         <button data-sort="value" aria-pressed="false">Αξία</button>
@@ -310,7 +377,9 @@ TEMPLATE = r"""<!doctype html>
     if(d<=7) return {t:'σε '+d+' ημέρες',c:'warn'};
     return {t:'σε '+d+' ημέρες',c:''};
   }
+  let showWeak=false;
   function passes(t){
+    if(t.weak && !showWeak) return false;
     if(catFilter!=='all' && !(t.cats||[]).includes(catFilter)) return false;
     if(procFilter!=='all' && t.kind!==procFilter) return false;
     if((t.amount||0) < minValue) return false;
@@ -331,8 +400,9 @@ TEMPLATE = r"""<!doctype html>
       const clock='<span class="clock '+ck.c+'">'+ck.t+'</span>';
       const amt=t.amount!=null?'<span class="amount">'+fmtMoney(t.amount)+'</span>':'<span class="amount unknown">Χωρίς αξία</span>';
       const cats=(t.cats||[]).map(c=>'<span class="cat '+catClass(c)+'">'+c+'</span>').join('');
+      const svc=t.svc?'<span class="proc" title="Υπηρεσία κατά τον τίτλο">'+t.svc+'</span>':(t.weak?'<span class="proc" style="opacity:.7">γενική συμβουλευτική</span>':'');
       const proc=t.proc?'<span class="proc'+(t.kind==='competition'?' win':'')+'">'+t.proc+'</span>':'';
-      a.innerHTML='<div class="chips">'+clock+amt+cats+proc+'</div><div class="subject">'+(t.s||'(χωρίς τίτλο)')+'</div>'+
+      a.innerHTML='<div class="chips">'+clock+amt+cats+svc+proc+'</div><div class="subject">'+(t.s||'(χωρίς τίτλο)')+'</div>'+
         '<div class="meta"><span class="org">'+(t.org||'')+'</span>'+
         '<span class="open">Άνοιγμα εγγράφου <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M7 17L17 7M9 7h8v8"/></svg></span></div>';
       listEl.appendChild(a);
@@ -352,6 +422,10 @@ TEMPLATE = r"""<!doctype html>
       render();
     }));
   }
+  const weakBtn=document.getElementById('weakbtn'), nWeak=TENDERS.filter(t=>t.weak).length;
+  function weakLabel(){ weakBtn.textContent=(showWeak?'− ':'+ ')+nWeak+' γενική συμβουλευτική'; weakBtn.setAttribute('aria-pressed',showWeak); }
+  weakBtn.style.display=nWeak?'':'none'; weakLabel();
+  weakBtn.addEventListener('click',()=>{ showWeak=!showWeak; weakLabel(); render(); });
   qEl.addEventListener('input',render);
   wire('[data-cat]',  b=>catFilter=b.dataset.cat);
   wire('[data-proc]', b=>procFilter=b.dataset.proc);
