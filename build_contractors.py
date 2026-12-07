@@ -74,16 +74,40 @@ def name_key(name):
 
 
 def assign_groups(rows):
+    """Group key per row: 'v<ΑΦΜ>' or 'n<clean name>'.
+    1. ΑΦΜ typed wrong by one digit by the buyer (801025172 → 861025172):
+       a rare ΑΦΜ that shares a name with a common one and differs in ONE
+       digit is folded into the common one.
+    2. A row with no ΑΦΜ takes the ΑΦΜ that its cleaned name carries in at
+       least 80% of the rows that have one."""
     vats_of = defaultdict(Counter)
+    vat_n = Counter(r["vat"] for r in rows if r.get("vat"))
     for r in rows:
         if r.get("vat"):
             vats_of[name_key(r["holder"])][r["vat"]] += 1
+
+    def one_digit(a, b):
+        return len(a) == len(b) and sum(x != y for x, y in zip(a, b)) == 1
+
+    remap = {}
+    for cnt in vats_of.values():
+        if len(cnt) < 2:
+            continue
+        (top, ntop), *rest = cnt.most_common()
+        for v, n in rest:
+            if one_digit(v, top) and vat_n[v] * 5 <= vat_n[top]:
+                remap[v] = top
     for r in rows:
         if r.get("vat"):
-            r["g"] = "v" + r["vat"]
-        else:
-            vs = vats_of.get(name_key(r["holder"]))
-            r["g"] = ("v" + vs.most_common(1)[0][0]) if vs and len(vs) == 1 else "n" + name_key(r["holder"])
+            r["g"] = "v" + remap.get(r["vat"], r["vat"])
+            continue
+        cnt = vats_of.get(name_key(r["holder"]))
+        if cnt:
+            v, n = cnt.most_common(1)[0]
+            if n >= 0.8 * sum(cnt.values()):
+                r["g"] = "v" + remap.get(v, v)
+                continue
+        r["g"] = "n" + name_key(r["holder"])
 
 
 def main():
