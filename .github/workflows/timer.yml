@@ -1,0 +1,54 @@
+name: Timer (next pipeline run)
+
+# Why this exists (16/12/2026): GitHub drops most SCHEDULED runs — the hourly
+# wake-up fired only 1–2 times a day, so the site said "παλαιώνει".
+# A workflow_dispatch is not subject to that throttling. So every pipeline
+# run ends by dispatching this timer, which sleeps until the next slot and
+# then dispatches the pipeline again: a self-sustaining chain.
+#
+# Slots (Athens time): 04:10 · 07:10 · 13:10 · 19:10
+# A job may run at most 6 h, so a longer wait (19:10 → 04:10) is done in
+# two legs: sleep 5 h 30, then re-dispatch this timer.
+# Only one timer lives at a time (cancel-in-progress). If the chain ever
+# breaks, the hourly cron in pipeline.yml still restarts it.
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: timer
+  cancel-in-progress: true
+
+jobs:
+  wait:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+      - name: Sleep until the next slot, then dispatch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          now=$(date +%s)
+          next=""
+          for d in 0 1; do
+            day=$(TZ=Europe/Athens date -d "+$d day" +%F)
+            for hm in 04:10 07:10 13:10 19:10; do
+              t=$(TZ=Europe/Athens date -d "$day $hm" +%s)
+              if [ "$t" -gt $((now + 120)) ]; then next=$t; break 2; fi
+            done
+          done
+          wait=$((next - now))
+          echo "Next slot: $(TZ=Europe/Athens date -d @$next '+%d/%m %H:%M') Athens (in $((wait/60)) min)"
+          if [ "$wait" -gt 19800 ]; then
+            sleep 19800
+            gh workflow run timer.yml -R "$REPO" --ref main
+            echo "Long wait: re-armed the timer for the second leg."
+          else
+            sleep "$wait"
+            gh workflow run pipeline.yml -R "$REPO" --ref main
+            echo "Dispatched the pipeline."
+          fi

@@ -5,6 +5,9 @@ name: Pipeline (ingest + all pages)
 # allows ~500 builds/month. The old setup (8 workflows, each pushing on its
 # own) made ~16 pushes/day ≈ 490/month — right at the limit. This makes 3/day.
 #
+# Normal driver since 16/12/2026: timer.yml (a self-sustaining chain, see
+# there). The hourly cron below is only the safety net that restarts it.
+#
 # Schedule — why hourly + a gate (03/12/2026):
 # GitHub silently DROPS or delays scheduled runs under load. With 3 fixed
 # slots a day we got 1 run/day, hours late (the site said "παλαιώνει").
@@ -28,6 +31,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: pipeline
@@ -144,3 +148,15 @@ jobs:
             echo "Push attempt $i failed - retrying in 10s."; sleep 10
           done
           exit 1
+
+  # Keep the chain alive: whatever happened above (built, skipped by the
+  # gate, or failed), arm the timer for the next slot. See timer.yml.
+  rearm:
+    needs: [gate, pipeline]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run timer.yml -R "${{ github.repository }}" --ref main
