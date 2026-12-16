@@ -44,8 +44,12 @@ jobs:
     outputs:
       run: ${{ steps.age.outputs.run }}
     steps:
+      # ref: main = the CURRENT main, not the commit the run was queued on.
+      # A run that waits behind another (concurrency) would otherwise judge
+      # and build on stale data → wrong gate decision + rebase conflict (16/12).
       - uses: actions/checkout@v5
         with:
+          ref: main
           fetch-depth: 60
       - id: age
         run: |
@@ -67,6 +71,8 @@ jobs:
     steps:
       - name: Get the code
         uses: actions/checkout@v5
+        with:
+          ref: main
 
       - name: Set up Python
         uses: actions/setup-python@v6
