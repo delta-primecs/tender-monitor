@@ -34,6 +34,7 @@ import re as _re
 # A contract whose own title says it is an amendment / extension is not a lead:
 # the original's cycle matters, not this paper (Κορυδαλλός «ΤΡΟΠΟΠ ΤΗΣ 6765/2025…»).
 _AMEND_T = _re.compile(r"τροποπ|παρατασ|επεκτασ|προσθετ πραξ|συμπληρωματικ")
+_prior = {}
 GRACE_DAYS = 60     # renewals are often registered weeks after the old end date
 PAST_DAYS = 182        # also show contracts that ended in the last ~6 months
 EARLY_DAYS = 180       # a successor signed more than this before the old end is
@@ -99,6 +100,10 @@ def collect(with_verify=True):
              for r in rows if r.get("holder")]
     assign_groups(named)
     g_of = {n["_r"]["adam"]: n["g"] for n in named}
+    global _prior
+    _prior = defaultdict(int)
+    for r in rows:
+        _prior[(str(r.get("orgkey") or ""), r.get("service"))] += 1
     groups = defaultdict(list)
     for r in rows:
         groups[(r.get("orgkey") or r.get("org"), r.get("service"))].append(r)
@@ -232,6 +237,29 @@ def verify(items):
             it["vf"] = "pending"
         else:
             it["vf"] = "ok"
+    # CANDIDATE CLIENT = nothing found, AND more than ~13.5 months since this
+    # contract was signed (so a yearly cycle should already have produced the
+    # next one — Κύθηρα signs every June: not a candidate before June 2027),
+    # AND not a one-off: for project-type services the buyer must have bought
+    # the same service before; cyber products (firewall/licences) never count.
+    import ingest_contracts as ing
+    cyc = (date.today() - timedelta(days=410)).isoformat()
+    hist = {}
+    for it in items:
+        hist[(it["org_k"], tuple(it["cats"]))] = hist.get((it["org_k"], tuple(it["cats"])), 0) + 1
+    ONE_OFF = {"Επιχειρηματική / οικονομική συμβουλευτική", "Χαρτογράφηση / Οργάνωση", "Διαχείριση κινδύνων"}
+    for it in items:
+        if it.get("vf") != "ok" or (it.get("signed") or "9999") > cyc:
+            continue
+        if it["end"] > (date.today() + timedelta(days=90)).isoformat():   # not due yet
+            continue
+        svc = it["cats"][0] if it["cats"] else ""
+        t = ing._fold(it["s"])
+        if svc == "Κυβερνοασφάλεια" and _re.search(r"firewall|αδει|συνδρομ|λογισμικ|προμηθ|εξοπλισμ", t):
+            continue
+        if svc in ONE_OFF and _prior.get((it["org_k"], svc), 0) < 2:
+            continue
+        it["cand"] = True
     stamp = min(v.get("kh_until") or "", v.get("dv_until") or "") or None
     for it in items:
         if it.get("vf") == "ok":
@@ -407,7 +435,8 @@ TEMPLATE = r"""<!doctype html>
         <button data-st="amend" aria-pressed="false">Παράταση</button>
       </div>
       <label class="sure" title="Κρύβει ό,τι δεν είναι επιβεβαιωμένο: τίτλος που δεν επιβεβαιώνει την υπηρεσία, τροποποιήσεις, και «χωρίς ανανέωση» που δεν επαληθεύτηκαν σε ΚΗΜΔΗΣ + Διαύγεια">
-        <input type="checkbox" id="sure" checked> Χωρίς ευρήματα</label>
+        <input type="checkbox" id="cand" checked> <b>Υποψήφιοι πελάτες</b></label>
+      <label class="sure"><input type="checkbox" id="sure"> Χωρίς ευρήματα</label>
       <div class="seg" id="seg-cat" role="group" aria-label="Category"></div>
       <div class="seg">
         <button data-min="0" aria-pressed="true">€ όλα</button>
@@ -430,7 +459,7 @@ TEMPLATE = r"""<!doctype html>
   Συμβάσεις από το <b>ΚΗΜΔΗΣ</b> στις κατηγορίες μας που λήγουν (ή έληξαν τους τελευταίους 6 μήνες), με την επίσημη <b>ημερομηνία λήξης</b>.
   <b>Ανανέωση</b> = νεότερη σύμβαση του ίδιου φορέα για την ίδια υπηρεσία, υπογεγραμμένη το πολύ 6 μήνες πριν τη λήξη ή αργότερα.
   Ίδιος / άλλος ανάδοχος κρίνεται με τον <b>ΑΦΜ</b>. Παράταση = τροποποίηση που αφορά τη συγκεκριμένη σύμβαση.
-  <b>Χωρίς ευρήματα</b> (προεπιλογή) — <b>δεν σημαίνει «σίγουρη ευκαιρία»</b>, σημαίνει ότι οι αυτόματοι έλεγχοι δεν βρήκαν ανανέωση: ο τίτλος επιβεβαιώνει την υπηρεσία, δεν είναι τροποποίηση, και για τις «χωρίς ανανέωση»
+  <b>Υποψήφιοι πελάτες</b> (προεπιλογή): χωρίς ευρήματα ΚΑΙ πέρασαν πάνω από 13 μήνες από την υπογραφή χωρίς νέα ανάθεση (άρα δεν είναι απλώς ο ετήσιος κύκλος), όχι εφάπαξ έργο, όχι προϊόν. <b>Χωρίς ευρήματα</b> — <b>δεν σημαίνει «σίγουρη ευκαιρία»</b>, σημαίνει ότι οι αυτόματοι έλεγχοι δεν βρήκαν ανανέωση: ο τίτλος επιβεβαιώνει την υπηρεσία, δεν είναι τροποποίηση, και για τις «χωρίς ανανέωση»
   δεν είναι τροποποίηση/παράταση, έληξε πριν από τουλάχιστον 60 ημέρες, η διάρκεια είναι εύλογη (όχι κάτω από 30 ημέρες, ούτε «ετήσια» κάτω από 300), ελέγχθηκαν <b>όλες</b> οι πληρωμές του φορέα στη Διαύγεια μετά τη λήξη (καμία στον ίδιο ΑΦΜ αναδόχου), <b>όλες</b> οι συμβάσεις του φορέα στο ΚΗΜΔΗΣ (κάθε CPV) και οι αποφάσεις του στη Διαύγεια (ανάθεση, διακήρυξη,
   κατακύρωση, ανάληψη υποχρέωσης, αποφάσεις οργάνων) χωρίς να βρεθεί τίποτα σχετικό.
   Πάντα επιβεβαίωσε στο έγγραφο πριν κινηθείς — κάποιες συμβάσεις έχουν δικαίωμα προαίρεσης που μεταθέτει τη λήξη.
@@ -465,7 +494,7 @@ TEMPLATE = r"""<!doctype html>
   }
   const NOW=Date.now(),DAY=86400000;
   let win=0, catFilter='all', minValue=0, stFilter='all';
-  const sureEl=document.getElementById('sure');
+  const sureEl=document.getElementById('sure'), candEl=document.getElementById('cand');
   const listEl=document.getElementById('list'),emptyEl=document.getElementById('empty'),qEl=document.getElementById('q');
   const fmtMoney=n=>new Intl.NumberFormat('el-GR',{maximumFractionDigits:0}).format(n)+' €';
   const catClass=c=>c.startsWith('Account')?'Accounting':(c.startsWith('Consult')?'Consulting':'Audit');
@@ -483,6 +512,7 @@ TEMPLATE = r"""<!doctype html>
     if(win===-1){ if(d===null || d>=0) return false; }
     else if(win!==0 && (d===null || d<0 || d>win)) return false;
     if(stFilter!=='all' && t.st!==stFilter) return false;
+    if(candEl.checked && !t.cand) return false;
     if(sureEl.checked){ if(!t.tc) return false; if(t.st==='none' && t.vf!=='ok') return false; }
     if(catFilter!=='all' && !(t.cats||[]).includes(catFilter)) return false;
     if((t.amount||0) < minValue) return false;
@@ -508,7 +538,7 @@ TEMPLATE = r"""<!doctype html>
                  none: past?'✗ Έληξε χωρίς νέα σύμβαση':'○ Δεν έχει ανανεωθεί ακόμα'};
       const ren='<span class="ren '+(t.st==='none'&&!past?'wait':t.st)+'">'+REN[t.st]+'</span>';
       const fd=iso=>iso?new Date(iso).toLocaleDateString('el-GR',{day:'2-digit',month:'2-digit',year:'numeric'}):'—';
-      const VF={ok:'○ Δεν βρέθηκε ανανέωση · έλεγχος '+fd(t.vt),
+      const VF={ok:(t.cand?'★ Υποψήφιος: τελευταία ανάθεση '+fd(t.signed)+', καμία νέα (έλεγχος '+fd(t.vt)+')':'○ Δεν βρέθηκε ανανέωση · έλεγχος '+fd(t.vt)),
                 recent:'… Έληξε πριν από '+(-daysTo(t.end))+' ημ. — οι ανανεώσεις συχνά καταχωρίζονται αργότερα', warn:'⚠ Πιθανή ανανέωση — έλεγξε',
                 vat:'⚠ Ο ίδιος ανάδοχος έχει νεότερη σύμβαση με τον φορέα',
                 pay: (t.vp>60?'⚠ Συνεχίζει: πληρωμή στον ίδιο ανάδοχο '+t.vp+' ημ. μετά τη λήξη':'⚠ Πληρωμή στον ίδιο ανάδοχο '+t.vp+' ημ. μετά τη λήξη (ίσως εξόφληση)'),
@@ -598,6 +628,9 @@ TEMPLATE = r"""<!doctype html>
   qEl.addEventListener('input',render);
   wire('[data-st]', b=>stFilter=b.dataset.st);
   sureEl.addEventListener('change',render);
+  candEl.addEventListener('change',()=>{ if(candEl.checked){ win=0; stFilter='all';
+    document.querySelectorAll('[data-win]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.win==='0'));
+    document.querySelectorAll('[data-st]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.st==='all')); } render(); });
   wire('[data-win]', b=>win=+b.dataset.win);
   wire('[data-cat]', b=>catFilter=b.dataset.cat);
   wire('[data-min]', b=>minValue=+b.dataset.min);
