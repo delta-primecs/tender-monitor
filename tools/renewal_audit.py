@@ -3,7 +3,7 @@ the last 6 months or ending within 90 days), pull EVERY contract the buyer
 signed at ΚΗΜΔΗΣ since the earliest possible renewal date — all CPVs, not
 only ours — so we can see whether a renewal exists that our store misses.
 Prints a gzip+base64 dump (B64| lines) because artifact download is blocked.
-Usage: python tools/renewal_audit.py [max_orgs]"""
+Usage: python tools/renewal_audit.py <shard> <nshards> [max_orgs]"""
 import base64, gzip, json, sys, time
 from datetime import date, timedelta
 import requests
@@ -19,14 +19,14 @@ SHAPE = None
 def pull(body):
     out, page, total = [], 0, None
     while True:
-        for t in range(4):
+        for t in range(6):
             try:
                 r = S.post(f"{KH}?page={page}", json=body, timeout=60)
                 if r.status_code == 404:
                     return out, 0
                 r.raise_for_status(); d = r.json(); break
             except Exception as e:
-                print("  retry", page, e); time.sleep(8 * (t + 1))
+                print("  retry", page, e); time.sleep(15 * (t + 1))
         else:
             return out, None
         out += d.get("content", [])
@@ -34,7 +34,7 @@ def pull(body):
             total = d.get("totalElements")
         if d.get("last", True):
             return out, total
-        page += 1; time.sleep(0.4)
+        page += 1; time.sleep(0.7)
 
 
 store = {}
@@ -53,7 +53,11 @@ for x in leads:
     orgs[k] = min(orgs.get(k, "9999"), frm)
 print("leads", len(leads), "orgs", len(orgs))
 
-keys = list(orgs)[: int(sys.argv[1])] if len(sys.argv) > 1 else list(orgs)
+shard, nsh = int(sys.argv[1]), int(sys.argv[2])
+keys = sorted(orgs)[shard::nsh]
+if len(sys.argv) > 3 and sys.argv[3]:
+    keys = keys[: int(sys.argv[3])]
+print("shard", shard, "of", nsh, "orgs", len(keys))
 probe = keys[0]
 for shape in (lambda k: [k], lambda k: [{"key": k}], lambda k: [int(k)]):
     got, tot = pull({"organizations": shape(probe), "dateFrom": "2025-01-01", "dateTo": "2026-12-31"})
