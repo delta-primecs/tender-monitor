@@ -55,7 +55,7 @@ DV_PHRASES = {
     "Επιχειρηματική / οικονομική συμβουλευτική": ["επιχειρησιακού σχεδίου", "οικονομικού συμβούλου"],
 }
 PAY_TYPES = ["Β.2.1", "Β.2.2"]   # Διαύγεια payments: each names the payee ΑΦΜ
-PAY_BUDGET_S = 25 * 60           # per run; buyers not reached stay "pending"
+PAY_BUDGET_S = 40 * 60           # per run; buyers not reached stay "pending"
 MAX_BACKFILL_ORGS = 250      # per run; the rest next run (each run is ~6 h apart)
 KEEP_DAYS = 550
 
