@@ -109,6 +109,7 @@ def collect(with_verify=True):
             "lo": lo_d,
             "org_k": str(r.get("orgkey") or ""),
             "tc": r.get("subject_check") == "confirmed" and not r.get("amendment"),
+            "_vat": sorted(set((r.get("holder_vat") or "").split(" / ")) - {""}),
             "s": r.get("subject") or "",
             "adam": r.get("adam"),
             "end": end,
@@ -133,6 +134,7 @@ def collect(with_verify=True):
         verify(items)
     for it in items:
         it["k"] = it.pop("org_k", None)
+        it["hv"] = it.pop("_vat", None) if it["st"] == "none" else (it.pop("_vat", None) and None)
     items.sort(key=lambda x: x["end"])
     return items
 
@@ -153,6 +155,7 @@ def verify(items):
             if it["st"] == "none":
                 it["vf"] = "title" if not it["tc"] else "pending"
         return
+    from verify_leads import similar
     v = json.load(open(VERIFY, encoding="utf-8"))
     fresh = (date.today() - timedelta(days=1)).isoformat()
     kh_fresh = (v.get("kh_until") or "") >= fresh
@@ -164,16 +167,25 @@ def verify(items):
         if it["st"] != "none":
             continue
         svc = it["cats"][0] if it["cats"] else None
-        found = [h for h in by_org.get(it["org_k"], [])
-                 if h["id"] != it["adam"] and svc in h["svcs"] and (h["date"] or "") >= it["lo"]
+        later = [h for h in by_org.get(it["org_k"], [])
+                 if h["id"] != it["adam"] and (h["date"] or "") >= it["lo"]
                  and (h["date"] or "") > (it.get("signed") or "")]
+        # related: names the same service, or (ΚΗΜΔΗΣ, any CPV) closely repeats this title
+        found = [h for h in later if svc in h["svcs"] or similar(it["s"], h["title"])]
+        # same contractor ΑΦΜ has a newer contract with this buyer (any subject)
+        lv = set(it["_vat"])
+        samev = [h for h in later if h not in found and lv and set((h.get("vat") or "").split(" / ")) & lv]
         found.sort(key=lambda h: h["date"], reverse=True)
+        samev.sort(key=lambda h: h["date"], reverse=True)
         kh_cov = kh_fresh and (it["lo"] >= (v.get("kh_global_since") or "9999")
                                or (v["kh_org"].get(it["org_k"]) or "9999") <= it["lo"])
         dv_cov = dv_fresh and it["lo"] >= (v.get("dv_since") or "9999")
         if found:
             it["vf"] = "warn"
             it["vh"] = [{k: h.get(k) for k in ("src", "id", "date", "title", "holder", "type")} for h in found[:4]]
+        elif samev:
+            it["vf"] = "vat"
+            it["vh"] = [{k: h.get(k) for k in ("src", "id", "date", "title", "holder", "type")} for h in samev[:4]]
         elif not it["tc"]:
             it["vf"] = "title"
         elif not (kh_cov and dv_cov):
@@ -201,6 +213,7 @@ def match_spec():
         "neg": list(ing.NEGATIVE_KEYWORDS),
         "it": sorted(ing.IT_NEGATIVES),
         "dv": vl.DV_PHRASES,
+        "stop": sorted(vl._STOP),
     }
 
 
@@ -308,6 +321,7 @@ TEMPLATE = r"""<!doctype html>
   .vf{font-size:11.5px;font-weight:700;border-radius:5px;padding:3px 8px}
   .vf.ok{color:#0a0e14;background:#3ddc84}
   .vf.warn{color:#0a0e14;background:#e8a13a}
+  .vf.vat{color:#e8a13a;border:1px solid #e8a13a}
   .vf.title,.vf.pending{color:var(--muted);border:1px dashed var(--hair2)}
   .vh{margin-top:8px;font-size:12.5px;border-left:2px solid #e8a13a;padding:2px 0 2px 10px}
   .vh div{margin:2px 0}
@@ -398,6 +412,10 @@ TEMPLATE = r"""<!doctype html>
   const negs=svc=>svc==='Κυβερνοασφάλεια'?NEG_NON_IT:NEG;
   const DEC=MATCH.decide.map(([s,k])=>[s,k.map(pat)]);
   const STR=Object.entries(MATCH.strict).map(([s,k])=>[s,k.map(pat)]);
+  const STOP=new Set(MATCH.stop);
+  const toks=t=>new Set((fold(t).match(/[^\P{L}]{4,}/gu)||[]).filter(w=>!STOP.has(w)).map(w=>w.slice(0,7)));
+  function similar(a,b){ const x=toks(a),y=toks(b); if(x.size<3||y.size<3) return false;
+    let i=0; x.forEach(w=>{ if(y.has(w)) i++; }); return i/(x.size+y.size-i)>=0.6; }
   function servicesOf(title){
     const t=fold(title); if(!t) return [];
     for(const [s,rx] of DEC) if(rx.some(r=>r.test(t)) && !negs(s).some(r=>r.test(t))) return [s];
@@ -449,7 +467,7 @@ TEMPLATE = r"""<!doctype html>
       const ren='<span class="ren '+(t.st==='none'&&!past?'wait':t.st)+'">'+REN[t.st]+'</span>';
       const fd=iso=>iso?new Date(iso).toLocaleDateString('el-GR',{day:'2-digit',month:'2-digit',year:'numeric'}):'—';
       const VF={ok:'✓ Επαληθευμένο · ΚΗΜΔΗΣ + Διαύγεια · '+fd(t.vt), warn:'⚠ Πιθανή ανανέωση — έλεγξε',
-                title:'? Ο τίτλος δεν επιβεβαιώνει την υπηρεσία', pending:'… Επαλήθευση σε εξέλιξη'};
+                vat:'⚠ Ο ίδιος ανάδοχος έχει νεότερη σύμβαση με τον φορέα', title:'? Ο τίτλος δεν επιβεβαιώνει την υπηρεσία', pending:'… Επαλήθευση σε εξέλιξη'};
       const vf=(t.st==='none'&&t.vf)?'<span class="vf '+t.vf+'" title="'+(t.vf==='ok'?'Ελέγχθηκαν όλες οι συμβάσεις του φορέα στο ΚΗΜΔΗΣ (όλα τα CPV) και οι αποφάσεις του στη Διαύγεια από '+fd(t.lo)+' έως '+fd(t.vt)+': τίποτα σχετικό.':'')+'">'+VF[t.vf]+'</span>':'';
       let vh='';
       if(t.vh&&t.vh.length){
@@ -494,15 +512,19 @@ TEMPLATE = r"""<!doctype html>
       const r=await fetch('/api/verify?org='+encodeURIComponent(t.k)+'&from='+t.lo+'&p='+encodeURIComponent(ph));
       if(!r.ok) throw new Error('HTTP '+r.status);
       const d=await r.json();
-      const rel=x=>x.id!==t.adam && servicesOf(x.title).includes(svc) && (x.date||'')>=t.lo && (x.date||'')>(t.signed||'');
+      const later=x=>x.id!==t.adam && (x.date||'')>=t.lo && (x.date||'')>(t.signed||'');
+      const rel=x=>later(x) && (servicesOf(x.title).includes(svc) || similar(t.s,x.title));
       const kh=(d.kh.list||[]).filter(rel), dv=(d.dv.list||[]).filter(rel);
+      const lv=new Set(t.hv||[]);
+      const kv=(d.kh.list||[]).filter(x=>later(x) && !rel(x) && (x.vat||'').split(' / ').some(v=>lv.has(v)));
       const when=new Date(d.at).toLocaleString('el-GR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
       const probs=[]; if(!d.kh.ok) probs.push('ΚΗΜΔΗΣ: '+(d.kh.error||'ελλιπής απάντηση')); if(!d.dv.ok) probs.push('Διαύγεια: '+(d.dv.error||'ελλιπής απάντηση'));
       const head='Ζωντανός έλεγχος '+when+' · από '+fd(t.lo)+' · ΚΗΜΔΗΣ: '+(d.kh.list||[]).length+' συμβάσεις του φορέα · Διαύγεια: '+(d.dv.list||[]).length+' σχετικές αποφάσεις';
-      if(kh.length||dv.length){
+      if(kh.length||dv.length||kv.length){
         slot.className='liveslot liveres warn';
         slot.innerHTML='<div><b>⚠ Βρέθηκαν σχετικά έγγραφα — μην στείλεις πριν τα δεις.</b></div><div>'+head+'</div>'+
           kh.map(x=>'<div>ΚΗΜΔΗΣ σύμβαση · '+fd(x.date)+(x.holder?' · <b>'+x.holder+'</b>':'')+' · '+x.title.slice(0,140)+'<span class="go" data-adam="'+x.id+'">Άνοιγμα ↗</span></div>').join('')+
+          kv.map(x=>'<div>Ίδιος ανάδοχος · ΚΗΜΔΗΣ σύμβαση · '+fd(x.date)+' · '+x.title.slice(0,140)+'<span class="go" data-adam="'+x.id+'">Άνοιγμα ↗</span></div>').join('')+
           dv.map(x=>'<div>Διαύγεια '+(x.type||'')+' · '+fd(x.date)+' · '+x.title.slice(0,140)+'<span class="go" data-ada="'+x.id+'">Άνοιγμα ↗</span></div>').join('')+
           (probs.length?'<div>Προσοχή: '+probs.join(' · ')+'</div>':'');
       } else if(probs.length){

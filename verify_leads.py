@@ -113,18 +113,47 @@ def kh_pull(body, label):
     return out, False
 
 
-def kh_hit(c):
+_TOK = ing.re.compile(r"[^\W\d_]{4,}")
+_STOP = {"συμβαση", "συμβασης", "παροχη", "παροχης", "υπηρεσιων", "υπηρεσιες", "υπηρεσια",
+         "για", "την", "των", "του", "της", "και", "σχετικα", "αναθεση", "αναθεσης", "συμφωνητικο",
+         "δημου", "ετους", "χρησης", "απευθειας"}
+
+
+def tokens(t):
+    return {w[:7] for w in _TOK.findall(ing._fold(t)) if w not in _STOP}
+
+
+def similar(a, b):
+    """Same contract renewed under a vague/unknown CPV usually keeps its title."""
+    x, y = tokens(a), tokens(b)
+    return len(x) >= 3 and len(y) >= 3 and len(x & y) / len(x | y) >= 0.6
+
+
+def kh_hit(c, ctx=None):
+    """A ΚΗΜΔΗΣ contract worth keeping: its title names one of our services,
+    OR (for a buyer with open leads) it is with the SAME contractor ΑΦΜ as a
+    lead, OR its title closely matches a lead's title."""
     title = (c.get("title") or c.get("subject") or "").strip()
     svcs = services_of(title)
-    if not svcs:
-        return None
+    org = str((c.get("organization") or {}).get("key") or "")
     mem = (c.get("contractingDataDetails") or {}).get("contractingMembersDataList") or []
-    return {"src": "kh", "id": c.get("referenceNumber"),
-            "org": str((c.get("organization") or {}).get("key") or ""),
-            "date": (c.get("contractSignedDate") or "")[:10], "title": title, "svcs": svcs,
-            "holder": " / ".join(m.get("name") or "" for m in mem) or None,
-            "vat": " / ".join(str(m.get("vatNumber") or "") for m in mem) or None,
-            "value": c.get("contractBudget") or c.get("totalCostWithoutVAT")}
+    vats = {str(m.get("vatNumber") or "").strip() for m in mem} - {""}
+    why = []
+    if ctx and org in ctx:
+        if vats & ctx[org]["vats"]:
+            why.append("vat")
+        if any(similar(title, t) for t in ctx[org]["titles"]):
+            why.append("sim")
+    if not svcs and not why:
+        return None
+    h = {"src": "kh", "id": c.get("referenceNumber"), "org": org,
+         "date": (c.get("contractSignedDate") or "")[:10], "title": title, "svcs": svcs,
+         "holder": " / ".join(m.get("name") or "" for m in mem) or None,
+         "vat": " / ".join(sorted(vats)) or None,
+         "value": c.get("contractBudget") or c.get("totalCostWithoutVAT")}
+    if why:
+        h["why"] = why
+    return h
 
 
 # ── Διαύγεια ───────────────────────────────────────────────────────────────
@@ -208,25 +237,34 @@ def save(v):
 
 
 def lead_needs():
-    """orgkey → earliest renewal date needed, for every current lead."""
+    """orgkey → {lo: earliest renewal date needed, vats: lead contractors' ΑΦΜ,
+    titles: lead titles}, for every current "not renewed" lead."""
     import build_expiry as bx
     store = {}
     for line in open(bx.STORE, encoding="utf-8"):
         if line.strip():
             r = json.loads(line); store[r["adam"]] = r
-    need = {}
+    ctx = {}
     for x in bx.collect(with_verify=False):
         if x["st"] != "none":
             continue
-        k = str(store[x["adam"]].get("orgkey") or "")
-        if k:
-            need[k] = min(need.get(k, "9999"), x["lo"])
-    return need
+        r = store[x["adam"]]
+        k = str(r.get("orgkey") or "")
+        if not k:
+            continue
+        c = ctx.setdefault(k, {"lo": "9999", "vats": set(), "titles": []})
+        c["lo"] = min(c["lo"], x["lo"])
+        c["vats"] |= set((r.get("holder_vat") or "").split(" / ")) - {""}
+        if x["s"]:
+            c["titles"].append(x["s"])
+    return ctx
 
 
 def main():
     v = load()
     today = date.today().isoformat()
+
+    ctx = lead_needs()
 
     # 1 · ΚΗΜΔΗΣ global feed (all CPVs) since the last run
     start = (date.fromisoformat(v["kh_until"]) - timedelta(days=2)).isoformat() if v["kh_until"] \
@@ -237,7 +275,7 @@ def main():
         d = cur.isoformat()
         got, ok = kh_pull({"dateFrom": d, "dateTo": d}, f"KH {d}")
         all_ok &= ok; n += len(got)
-        v["hits"] += [h for h in map(kh_hit, got) if h]
+        v["hits"] += [h for h in (kh_hit(c, ctx) for c in got) if h]
         print(f"   {d}: {len(got)} contracts{'' if ok else ' (INCOMPLETE)'}", flush=True)
         cur += timedelta(days=1)
     if all_ok:
@@ -248,9 +286,8 @@ def main():
     save(v)
 
     # 2 · per-buyer backfill up to where the global feed starts
-    need = lead_needs()
     gs = v["kh_global_since"]
-    todo = [(k, lo) for k, lo in sorted(need.items(), key=lambda t: t[1])
+    todo = [(k, c["lo"]) for k, c in sorted(ctx.items(), key=lambda t: t[1]["lo"])
             if gs and lo < gs and (v["kh_org"].get(k) or "9999") > lo]
     print(f"KH backfill: {len(todo)} buyers need it (doing ≤{MAX_BACKFILL_ORGS})")
     for i, (k, lo) in enumerate(todo[:MAX_BACKFILL_ORGS], 1):
@@ -260,7 +297,7 @@ def main():
             continue
         got, ok = kh_pull(body, f"KH org {k}")
         if ok:
-            v["hits"] += [h for h in map(kh_hit, got) if h]
+            v["hits"] += [h for h in (kh_hit(c, ctx) for c in got) if h]
             v["kh_org"][k] = lo
         if i % 50 == 0:
             save(v); print(f"   {i} buyers done", flush=True)
@@ -268,7 +305,8 @@ def main():
     save(v)
 
     # 3 · Διαύγεια (global, by subject phrase) since the last run
-    a = (date.fromisoformat(v["dv_until"]) - timedelta(days=2)).isoformat() if v["dv_until"] else DV_SINCE
+    # Διαύγεια filters on issueDate and some bodies upload weeks late → look back 30 days
+    a = (date.fromisoformat(v["dv_until"]) - timedelta(days=30)).isoformat() if v["dv_until"] else DV_SINCE
     print(f"DV {a} → {today}")
     hits, ok = dv_fetch(a, today)
     v["hits"] += hits

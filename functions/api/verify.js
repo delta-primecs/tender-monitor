@@ -50,6 +50,7 @@ async function khAll(org, from, to) {
         title: (c.title || c.subject || "").trim(),
         date: (c.contractSignedDate || "").slice(0, 10),
         holder: mem.map(m => m.name).filter(Boolean).join(" / ") || null,
+        vat: mem.map(m => String(m.vatNumber || "").trim()).filter(Boolean).join(" / ") || null,
         value: c.contractBudget || c.totalCostWithoutVAT || null,
       });
     }
