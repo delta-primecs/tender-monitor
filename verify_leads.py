@@ -54,6 +54,8 @@ DV_PHRASES = {
     "Μισθοδοσία": ["μισθοδοσίας"],
     "Επιχειρηματική / οικονομική συμβουλευτική": ["επιχειρησιακού σχεδίου", "οικονομικού συμβούλου"],
 }
+PAY_TYPES = ["Β.2.1", "Β.2.2"]   # Διαύγεια payments: each names the payee ΑΦΜ
+PAY_BUDGET_S = 25 * 60           # per run; buyers not reached stay "pending"
 MAX_BACKFILL_ORGS = 250      # per run; the rest next run (each run is ~6 h apart)
 KEEP_DAYS = 550
 
@@ -213,6 +215,33 @@ def dv_fetch(a, b):
     return hits, ok
 
 
+# ── Διαύγεια payments after the end date ──────────────────────────────────
+def pay_hits(org, a, b, vats):
+    """Payments (Β.2.1/Β.2.2) of one buyer in [a, b] to any of `vats`.
+    Διαύγεια cannot search by ΑΦΜ, so we read the buyer's payments and match
+    the payee ΑΦΜ (extraFieldValues.sponsor[].sponsorAFMName.afm) here."""
+    types = " OR ".join(f'decisionTypeUid:"{t}"' for t in PAY_TYPES)
+    out, ok = [], True
+    for x, y in dv_windows(a, b):
+        q = f'organizationUid:"{org}" AND ({types}) AND issueDate:[DT({x}T00:00:00) TO DT({y}T23:59:59)]'
+        got, fine = dv_pull(q, f"PAY {org} {x}")
+        ok &= fine
+        for d in got:
+            sp = (d.get("extraFieldValues") or {}).get("sponsor") or []
+            afms = {str(((s or {}).get("sponsorAFMName") or {}).get("afm") or "").strip() for s in sp} - {""}
+            hit = afms & vats
+            if not hit:
+                continue
+            ts = d.get("issueDate")
+            amt = sum(float(((s or {}).get("expenseAmount") or {}).get("amount") or 0) for s in sp
+                      if str(((s or {}).get("sponsorAFMName") or {}).get("afm") or "").strip() in hit)
+            out.append({"src": "pay", "id": d.get("ada"), "org": org,
+                        "date": datetime.fromtimestamp(ts / 1000, ZoneInfo("Europe/Athens")).date().isoformat() if ts else "",
+                        "title": (d.get("subject") or "").strip(), "svcs": [], "vat": " / ".join(sorted(hit)),
+                        "value": round(amt, 2) or None, "type": d.get("decisionTypeId")})
+    return out, ok
+
+
 # ── main ───────────────────────────────────────────────────────────────────
 def load():
     if os.path.exists(OUT):
@@ -252,11 +281,17 @@ def lead_needs():
         k = str(r.get("orgkey") or "")
         if not k:
             continue
-        c = ctx.setdefault(k, {"lo": "9999", "vats": set(), "titles": []})
+        c = ctx.setdefault(k, {"lo": "9999", "vats": set(), "titles": [],
+                               "pay_from": None, "pay_vats": set()})
         c["lo"] = min(c["lo"], x["lo"])
         c["vats"] |= set((r.get("holder_vat") or "").split(" / ")) - {""}
         if x["s"]:
             c["titles"].append(x["s"])
+        if x["end"] < date.today().isoformat():          # ended: is it still being paid?
+            v = set((r.get("holder_vat") or "").split(" / ")) - {""}
+            if v:
+                c["pay_vats"] |= v
+                c["pay_from"] = min(c["pay_from"] or "9999", x["end"])
     return ctx
 
 
@@ -302,6 +337,33 @@ def main():
         if i % 50 == 0:
             save(v); print(f"   {i} buyers done", flush=True)
         time.sleep(0.3)
+    save(v)
+
+    # 2b · payments to the same contractor after an ended contract's end date
+    v.setdefault("pay_org", {})
+    t0 = time.time()
+    todo = [(k, c) for k, c in ctx.items() if c["pay_from"]]
+    # never-checked buyers first, then the stalest
+    todo.sort(key=lambda t: (v["pay_org"].get(t[0], {}).get("until") or "", t[1]["pay_from"]))
+    print(f"PAY: {len(todo)} buyers with ended leads")
+    done = 0
+    for k, c in todo:
+        if time.time() - t0 > PAY_BUDGET_S:
+            print(f"   time budget reached after {done} buyers — the rest next run"); break
+        cov = v["pay_org"].get(k) or {}
+        if cov.get("since") and cov["since"] <= c["pay_from"] and cov.get("until") \
+                and c["pay_vats"] <= set(cov.get("vats") or []):
+            a = (date.fromisoformat(cov["until"]) - timedelta(days=30)).isoformat()   # late uploads
+            since = cov["since"]
+        else:
+            a = since = c["pay_from"]
+        got, ok = pay_hits(k, a, today, c["pay_vats"])
+        v["hits"] += got
+        if ok:
+            v["pay_org"][k] = {"since": since, "until": today, "vats": sorted(c["pay_vats"])}
+        done += 1
+        if done % 50 == 0:
+            save(v); print(f"   {done} buyers done", flush=True)
     save(v)
 
     # 3 · Διαύγεια (global, by subject phrase) since the last run

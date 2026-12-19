@@ -175,20 +175,38 @@ def verify(items):
         # same contractor ΑΦΜ has a newer contract with this buyer (any subject)
         lv = set(it["_vat"])
         samev = [h for h in later if h not in found and lv and set((h.get("vat") or "").split(" / ")) & lv]
+        found = [h for h in found if h["src"] != "pay"]
+        samev = [h for h in samev if h["src"] != "pay"]
         found.sort(key=lambda h: h["date"], reverse=True)
         samev.sort(key=lambda h: h["date"], reverse=True)
+        # ended? then: is the buyer still PAYING the same contractor (Διαύγεια)?
+        ended = it["end"] < date.today().isoformat()
+        pays = [h for h in by_org.get(it["org_k"], [])
+                if h["src"] == "pay" and lv and (h["date"] or "") > it["end"]
+                and set((h.get("vat") or "").split(" / ")) & lv]
+        pays.sort(key=lambda h: h["date"], reverse=True)
+        pc = v.get("pay_org", {}).get(it["org_k"]) or {}
+        pay_cov = (not ended) or (bool(lv) and (pc.get("since") or "9999") <= it["end"]
+                                  and (pc.get("until") or "") >= fresh and lv <= set(pc.get("vats") or []))
         kh_cov = kh_fresh and (it["lo"] >= (v.get("kh_global_since") or "9999")
                                or (v["kh_org"].get(it["org_k"]) or "9999") <= it["lo"])
         dv_cov = dv_fresh and it["lo"] >= (v.get("dv_since") or "9999")
         if found:
             it["vf"] = "warn"
             it["vh"] = [{k: h.get(k) for k in ("src", "id", "date", "title", "holder", "type")} for h in found[:4]]
+        elif pays:
+            it["vf"] = "pay"
+            last = (date.fromisoformat(pays[0]["date"]) - date.fromisoformat(it["end"])).days
+            it["vp"] = last                      # days after the end of the latest payment
+            it["vh"] = [{k: h.get(k) for k in ("src", "id", "date", "title", "type", "value")} for h in pays[:4]]
         elif samev:
             it["vf"] = "vat"
             it["vh"] = [{k: h.get(k) for k in ("src", "id", "date", "title", "holder", "type")} for h in samev[:4]]
         elif not it["tc"]:
             it["vf"] = "title"
-        elif not (kh_cov and dv_cov):
+        elif ended and not lv:
+            it["vf"] = "novat"
+        elif not (kh_cov and dv_cov and pay_cov):
             it["vf"] = "pending"
         else:
             it["vf"] = "ok"
@@ -321,7 +339,8 @@ TEMPLATE = r"""<!doctype html>
   .vf{font-size:11.5px;font-weight:700;border-radius:5px;padding:3px 8px}
   .vf.ok{color:#0a0e14;background:#3ddc84}
   .vf.warn{color:#0a0e14;background:#e8a13a}
-  .vf.vat{color:#e8a13a;border:1px solid #e8a13a}
+  .vf.vat,.vf.pay{color:#e8a13a;border:1px solid #e8a13a}
+  .vf.novat{color:var(--muted);border:1px dashed var(--hair2)}
   .vf.title,.vf.pending{color:var(--muted);border:1px dashed var(--hair2)}
   .vh{margin-top:8px;font-size:12.5px;border-left:2px solid #e8a13a;padding:2px 0 2px 10px}
   .vh div{margin:2px 0}
@@ -389,7 +408,7 @@ TEMPLATE = r"""<!doctype html>
   <b>Ανανέωση</b> = νεότερη σύμβαση του ίδιου φορέα για την ίδια υπηρεσία, υπογεγραμμένη το πολύ 6 μήνες πριν τη λήξη ή αργότερα.
   Ίδιος / άλλος ανάδοχος κρίνεται με τον <b>ΑΦΜ</b>. Παράταση = τροποποίηση που αφορά τη συγκεκριμένη σύμβαση.
   <b>Μόνο σίγουρα</b> (προεπιλογή): ο τίτλος επιβεβαιώνει την υπηρεσία, δεν είναι τροποποίηση, και για τις «χωρίς ανανέωση»
-  ελέγχθηκαν <b>όλες</b> οι συμβάσεις του φορέα στο ΚΗΜΔΗΣ (κάθε CPV) και οι αποφάσεις του στη Διαύγεια (ανάθεση, διακήρυξη,
+  ελέγχθηκαν <b>όλες</b> οι πληρωμές του φορέα στη Διαύγεια μετά τη λήξη (καμία στον ίδιο ΑΦΜ αναδόχου), <b>όλες</b> οι συμβάσεις του φορέα στο ΚΗΜΔΗΣ (κάθε CPV) και οι αποφάσεις του στη Διαύγεια (ανάθεση, διακήρυξη,
   κατακύρωση, ανάληψη υποχρέωσης, αποφάσεις οργάνων) χωρίς να βρεθεί τίποτα σχετικό.
   Πάντα επιβεβαίωσε στο έγγραφο πριν κινηθείς — κάποιες συμβάσεις έχουν δικαίωμα προαίρεσης που μεταθέτει τη λήξη.
 </p>
@@ -467,11 +486,13 @@ TEMPLATE = r"""<!doctype html>
       const ren='<span class="ren '+(t.st==='none'&&!past?'wait':t.st)+'">'+REN[t.st]+'</span>';
       const fd=iso=>iso?new Date(iso).toLocaleDateString('el-GR',{day:'2-digit',month:'2-digit',year:'numeric'}):'—';
       const VF={ok:'✓ Επαληθευμένο · ΚΗΜΔΗΣ + Διαύγεια · '+fd(t.vt), warn:'⚠ Πιθανή ανανέωση — έλεγξε',
-                vat:'⚠ Ο ίδιος ανάδοχος έχει νεότερη σύμβαση με τον φορέα', title:'? Ο τίτλος δεν επιβεβαιώνει την υπηρεσία', pending:'… Επαλήθευση σε εξέλιξη'};
+                vat:'⚠ Ο ίδιος ανάδοχος έχει νεότερη σύμβαση με τον φορέα',
+                pay: (t.vp>60?'⚠ Συνεχίζει: πληρωμή στον ίδιο ανάδοχο '+t.vp+' ημ. μετά τη λήξη':'⚠ Πληρωμή στον ίδιο ανάδοχο '+t.vp+' ημ. μετά τη λήξη (ίσως εξόφληση)'),
+                novat:'? Χωρίς ΑΦΜ αναδόχου — δεν ελέγχονται πληρωμές', title:'? Ο τίτλος δεν επιβεβαιώνει την υπηρεσία', pending:'… Επαλήθευση σε εξέλιξη'};
       const vf=(t.st==='none'&&t.vf)?'<span class="vf '+t.vf+'" title="'+(t.vf==='ok'?'Ελέγχθηκαν όλες οι συμβάσεις του φορέα στο ΚΗΜΔΗΣ (όλα τα CPV) και οι αποφάσεις του στη Διαύγεια από '+fd(t.lo)+' έως '+fd(t.vt)+': τίποτα σχετικό.':'')+'">'+VF[t.vf]+'</span>':'';
       let vh='';
       if(t.vh&&t.vh.length){
-        vh='<div class="vh">Βρέθηκαν μετά από '+fd(t.lo)+':'+t.vh.map(h=>'<div>'+(h.src==='kh'?'ΚΗΜΔΗΣ σύμβαση':'Διαύγεια '+(h.type||''))+' · '+fd(h.date)+
+        vh='<div class="vh">'+(t.vf==='pay'?'Πληρωμές στον ίδιο ΑΦΜ μετά τη λήξη ('+fd(t.end)+'):':'Βρέθηκαν μετά από '+fd(t.lo)+':')+t.vh.map(h=>'<div>'+(h.src==='kh'?'ΚΗΜΔΗΣ σύμβαση':h.src==='pay'?'Πληρωμή (Διαύγεια '+(h.type||'')+')'+(h.value?' · '+fmtMoney(h.value):''):'Διαύγεια '+(h.type||''))+' · '+fd(h.date)+
           (h.holder?' · <b>'+h.holder+'</b>':'')+' · '+h.title.slice(0,140)+
           '<span class="go" data-'+(h.src==='kh'?'adam':'ada')+'="'+h.id+'">Άνοιγμα ↗</span></div>').join('')+'</div>';
       }
