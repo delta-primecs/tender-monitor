@@ -142,6 +142,18 @@ def collect(with_verify=True):
 VERIFY = "data/verify.json"
 
 
+def _odd_dates(it):
+    """End date we cannot trust as 'the service stops here': under 30 days
+    after signing (often end = signing day, a data-entry slip, or a one-off
+    job), or an 'ετήσια' contract that supposedly lasts under 300 days.
+    e.g. Δ. Δυτικής Λέσβου «Ετήσια Παροχή…» signed AND 'ended' 20/11/2026."""
+    if not it.get("signed"):
+        return False
+    d = (date.fromisoformat(it["end"]) - date.fromisoformat(it["signed"][:10])).days
+    import ingest_contracts as ing
+    return d < 30 or ("ετησ" in ing._fold(it["s"]) and d < 300)
+
+
 def verify(items):
     """Mark every "not renewed" lead:
       ok      — title confirms the service, not an amendment, and BOTH ΚΗΜΔΗΣ
@@ -204,6 +216,8 @@ def verify(items):
             it["vh"] = [{k: h.get(k) for k in ("src", "id", "date", "title", "holder", "type")} for h in samev[:4]]
         elif not it["tc"]:
             it["vf"] = "title"
+        elif _odd_dates(it):
+            it["vf"] = "dates"
         elif ended and not lv:
             it["vf"] = "novat"
         elif not (kh_cov and dv_cov and pay_cov):
@@ -340,7 +354,7 @@ TEMPLATE = r"""<!doctype html>
   .vf.ok{color:#0a0e14;background:#3ddc84}
   .vf.warn{color:#0a0e14;background:#e8a13a}
   .vf.vat,.vf.pay{color:#e8a13a;border:1px solid #e8a13a}
-  .vf.novat{color:var(--muted);border:1px dashed var(--hair2)}
+  .vf.dates,.vf.novat{color:var(--muted);border:1px dashed var(--hair2)}
   .vf.title,.vf.pending{color:var(--muted);border:1px dashed var(--hair2)}
   .vh{margin-top:8px;font-size:12.5px;border-left:2px solid #e8a13a;padding:2px 0 2px 10px}
   .vh div{margin:2px 0}
@@ -408,7 +422,7 @@ TEMPLATE = r"""<!doctype html>
   <b>Ανανέωση</b> = νεότερη σύμβαση του ίδιου φορέα για την ίδια υπηρεσία, υπογεγραμμένη το πολύ 6 μήνες πριν τη λήξη ή αργότερα.
   Ίδιος / άλλος ανάδοχος κρίνεται με τον <b>ΑΦΜ</b>. Παράταση = τροποποίηση που αφορά τη συγκεκριμένη σύμβαση.
   <b>Μόνο σίγουρα</b> (προεπιλογή): ο τίτλος επιβεβαιώνει την υπηρεσία, δεν είναι τροποποίηση, και για τις «χωρίς ανανέωση»
-  ελέγχθηκαν <b>όλες</b> οι πληρωμές του φορέα στη Διαύγεια μετά τη λήξη (καμία στον ίδιο ΑΦΜ αναδόχου), <b>όλες</b> οι συμβάσεις του φορέα στο ΚΗΜΔΗΣ (κάθε CPV) και οι αποφάσεις του στη Διαύγεια (ανάθεση, διακήρυξη,
+  η διάρκεια είναι εύλογη (όχι κάτω από 30 ημέρες, ούτε «ετήσια» κάτω από 300), ελέγχθηκαν <b>όλες</b> οι πληρωμές του φορέα στη Διαύγεια μετά τη λήξη (καμία στον ίδιο ΑΦΜ αναδόχου), <b>όλες</b> οι συμβάσεις του φορέα στο ΚΗΜΔΗΣ (κάθε CPV) και οι αποφάσεις του στη Διαύγεια (ανάθεση, διακήρυξη,
   κατακύρωση, ανάληψη υποχρέωσης, αποφάσεις οργάνων) χωρίς να βρεθεί τίποτα σχετικό.
   Πάντα επιβεβαίωσε στο έγγραφο πριν κινηθείς — κάποιες συμβάσεις έχουν δικαίωμα προαίρεσης που μεταθέτει τη λήξη.
 </p>
@@ -488,7 +502,8 @@ TEMPLATE = r"""<!doctype html>
       const VF={ok:'✓ Επαληθευμένο · ΚΗΜΔΗΣ + Διαύγεια · '+fd(t.vt), warn:'⚠ Πιθανή ανανέωση — έλεγξε',
                 vat:'⚠ Ο ίδιος ανάδοχος έχει νεότερη σύμβαση με τον φορέα',
                 pay: (t.vp>60?'⚠ Συνεχίζει: πληρωμή στον ίδιο ανάδοχο '+t.vp+' ημ. μετά τη λήξη':'⚠ Πληρωμή στον ίδιο ανάδοχο '+t.vp+' ημ. μετά τη λήξη (ίσως εξόφληση)'),
-                novat:'? Χωρίς ΑΦΜ αναδόχου — δεν ελέγχονται πληρωμές', title:'? Ο τίτλος δεν επιβεβαιώνει την υπηρεσία', pending:'… Επαλήθευση σε εξέλιξη'};
+                novat:'? Χωρίς ΑΦΜ αναδόχου — δεν ελέγχονται πληρωμές',
+                dates:'? Ύποπτη διάρκεια (υπογραφή '+fd(t.signed)+' → λήξη '+fd(t.end)+') — έλεγξε ημερομηνίες', title:'? Ο τίτλος δεν επιβεβαιώνει την υπηρεσία', pending:'… Επαλήθευση σε εξέλιξη'};
       const vf=(t.st==='none'&&t.vf)?'<span class="vf '+t.vf+'" title="'+(t.vf==='ok'?'Ελέγχθηκαν όλες οι συμβάσεις του φορέα στο ΚΗΜΔΗΣ (όλα τα CPV) και οι αποφάσεις του στη Διαύγεια από '+fd(t.lo)+' έως '+fd(t.vt)+': τίποτα σχετικό.':'')+'">'+VF[t.vf]+'</span>':'';
       let vh='';
       if(t.vh&&t.vh.length){
