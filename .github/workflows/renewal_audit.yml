@@ -1,0 +1,24 @@
+name: Renewal audit (dev)
+
+# Dev tool: for every "not renewed" lead, dumps all ΚΗΜΔΗΣ contracts of that
+# buyer since the earliest possible renewal (all CPVs) into the log. Manual only.
+on:
+  workflow_dispatch:
+    inputs:
+      max_orgs:
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - run: python tools/renewal_audit.py ${{ inputs.max_orgs }}
