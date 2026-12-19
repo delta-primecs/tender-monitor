@@ -30,6 +30,11 @@ SERVICE_ORDER = [
 ]
 
 
+import re as _re
+# A contract whose own title says it is an amendment / extension is not a lead:
+# the original's cycle matters, not this paper (Κορυδαλλός «ΤΡΟΠΟΠ ΤΗΣ 6765/2025…»).
+_AMEND_T = _re.compile(r"τροποπ|παρατασ|επεκτασ|προσθετ πραξ|συμπληρωματικ")
+GRACE_DAYS = 60     # renewals are often registered weeks after the old end date
 PAST_DAYS = 182        # also show contracts that ended in the last ~6 months
 EARLY_DAYS = 180       # a successor signed more than this before the old end is
                        # a parallel contract, not a renewal
@@ -108,7 +113,8 @@ def collect(with_verify=True):
         it = {
             "lo": lo_d,
             "org_k": str(r.get("orgkey") or ""),
-            "tc": r.get("subject_check") == "confirmed" and not r.get("amendment"),
+            "tc": r.get("subject_check") == "confirmed" and not r.get("amendment")
+                  and not _AMEND_T.search(__import__("ingest_contracts")._fold(r.get("subject") or "")),
             "_vat": sorted(set((r.get("holder_vat") or "").split(" / ")) - {""}),
             "s": r.get("subject") or "",
             "adam": r.get("adam"),
@@ -218,6 +224,8 @@ def verify(items):
             it["vf"] = "title"
         elif _odd_dates(it):
             it["vf"] = "dates"
+        elif ended and (date.today() - date.fromisoformat(it["end"])).days < GRACE_DAYS:
+            it["vf"] = "recent"
         elif ended and not lv:
             it["vf"] = "novat"
         elif not (kh_cov and dv_cov and pay_cov):
@@ -351,7 +359,8 @@ TEMPLATE = r"""<!doctype html>
   .next .go{color:var(--link-ink);cursor:pointer;font-weight:600;margin-left:6px}
   .next .go:hover{text-decoration:underline}
   .vf{font-size:11.5px;font-weight:700;border-radius:5px;padding:3px 8px}
-  .vf.ok{color:#0a0e14;background:#3ddc84}
+  .vf.ok{color:#3ddc84;border:1px solid #3ddc84}
+  .vf.recent{color:var(--muted);border:1px dashed var(--hair2)}
   .vf.warn{color:#0a0e14;background:#e8a13a}
   .vf.vat,.vf.pay{color:#e8a13a;border:1px solid #e8a13a}
   .vf.dates,.vf.novat{color:var(--muted);border:1px dashed var(--hair2)}
@@ -398,7 +407,7 @@ TEMPLATE = r"""<!doctype html>
         <button data-st="amend" aria-pressed="false">Παράταση</button>
       </div>
       <label class="sure" title="Κρύβει ό,τι δεν είναι επιβεβαιωμένο: τίτλος που δεν επιβεβαιώνει την υπηρεσία, τροποποιήσεις, και «χωρίς ανανέωση» που δεν επαληθεύτηκαν σε ΚΗΜΔΗΣ + Διαύγεια">
-        <input type="checkbox" id="sure" checked> Μόνο σίγουρα</label>
+        <input type="checkbox" id="sure" checked> Χωρίς ευρήματα</label>
       <div class="seg" id="seg-cat" role="group" aria-label="Category"></div>
       <div class="seg">
         <button data-min="0" aria-pressed="true">€ όλα</button>
@@ -421,8 +430,8 @@ TEMPLATE = r"""<!doctype html>
   Συμβάσεις από το <b>ΚΗΜΔΗΣ</b> στις κατηγορίες μας που λήγουν (ή έληξαν τους τελευταίους 6 μήνες), με την επίσημη <b>ημερομηνία λήξης</b>.
   <b>Ανανέωση</b> = νεότερη σύμβαση του ίδιου φορέα για την ίδια υπηρεσία, υπογεγραμμένη το πολύ 6 μήνες πριν τη λήξη ή αργότερα.
   Ίδιος / άλλος ανάδοχος κρίνεται με τον <b>ΑΦΜ</b>. Παράταση = τροποποίηση που αφορά τη συγκεκριμένη σύμβαση.
-  <b>Μόνο σίγουρα</b> (προεπιλογή): ο τίτλος επιβεβαιώνει την υπηρεσία, δεν είναι τροποποίηση, και για τις «χωρίς ανανέωση»
-  η διάρκεια είναι εύλογη (όχι κάτω από 30 ημέρες, ούτε «ετήσια» κάτω από 300), ελέγχθηκαν <b>όλες</b> οι πληρωμές του φορέα στη Διαύγεια μετά τη λήξη (καμία στον ίδιο ΑΦΜ αναδόχου), <b>όλες</b> οι συμβάσεις του φορέα στο ΚΗΜΔΗΣ (κάθε CPV) και οι αποφάσεις του στη Διαύγεια (ανάθεση, διακήρυξη,
+  <b>Χωρίς ευρήματα</b> (προεπιλογή) — <b>δεν σημαίνει «σίγουρη ευκαιρία»</b>, σημαίνει ότι οι αυτόματοι έλεγχοι δεν βρήκαν ανανέωση: ο τίτλος επιβεβαιώνει την υπηρεσία, δεν είναι τροποποίηση, και για τις «χωρίς ανανέωση»
+  δεν είναι τροποποίηση/παράταση, έληξε πριν από τουλάχιστον 60 ημέρες, η διάρκεια είναι εύλογη (όχι κάτω από 30 ημέρες, ούτε «ετήσια» κάτω από 300), ελέγχθηκαν <b>όλες</b> οι πληρωμές του φορέα στη Διαύγεια μετά τη λήξη (καμία στον ίδιο ΑΦΜ αναδόχου), <b>όλες</b> οι συμβάσεις του φορέα στο ΚΗΜΔΗΣ (κάθε CPV) και οι αποφάσεις του στη Διαύγεια (ανάθεση, διακήρυξη,
   κατακύρωση, ανάληψη υποχρέωσης, αποφάσεις οργάνων) χωρίς να βρεθεί τίποτα σχετικό.
   Πάντα επιβεβαίωσε στο έγγραφο πριν κινηθείς — κάποιες συμβάσεις έχουν δικαίωμα προαίρεσης που μεταθέτει τη λήξη.
 </p>
@@ -499,7 +508,8 @@ TEMPLATE = r"""<!doctype html>
                  none: past?'✗ Έληξε χωρίς νέα σύμβαση':'○ Δεν έχει ανανεωθεί ακόμα'};
       const ren='<span class="ren '+(t.st==='none'&&!past?'wait':t.st)+'">'+REN[t.st]+'</span>';
       const fd=iso=>iso?new Date(iso).toLocaleDateString('el-GR',{day:'2-digit',month:'2-digit',year:'numeric'}):'—';
-      const VF={ok:'✓ Επαληθευμένο · ΚΗΜΔΗΣ + Διαύγεια · '+fd(t.vt), warn:'⚠ Πιθανή ανανέωση — έλεγξε',
+      const VF={ok:'○ Δεν βρέθηκε ανανέωση · έλεγχος '+fd(t.vt),
+                recent:'… Έληξε πριν από '+(-daysTo(t.end))+' ημ. — οι ανανεώσεις συχνά καταχωρίζονται αργότερα', warn:'⚠ Πιθανή ανανέωση — έλεγξε',
                 vat:'⚠ Ο ίδιος ανάδοχος έχει νεότερη σύμβαση με τον φορέα',
                 pay: (t.vp>60?'⚠ Συνεχίζει: πληρωμή στον ίδιο ανάδοχο '+t.vp+' ημ. μετά τη λήξη':'⚠ Πληρωμή στον ίδιο ανάδοχο '+t.vp+' ημ. μετά τη λήξη (ίσως εξόφληση)'),
                 novat:'? Χωρίς ΑΦΜ αναδόχου — δεν ελέγχονται πληρωμές',
