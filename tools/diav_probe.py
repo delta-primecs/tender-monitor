@@ -1,25 +1,28 @@
-"""Dev probe: which Διαύγεια advanced-search query forms work (Actions only)."""
+"""Dev probe: can Διαύγεια be searched by payee/contractor ΑΦΜ, and how do
+'άσκηση δικαιώματος προαίρεσης' decisions look? (Actions only)"""
 import json, requests
 DV = "https://diavgeia.gov.gr/luminapi/opendata/search/advanced"
 S = requests.Session(); S.headers.update({"Accept": "application/json"})
-ORG = "6136"
+ORG, AFM = "6136", "094394659"
 D = 'issueDate:[DT(2026-06-20T00:00:00) TO DT(2026-12-19T23:59:59)]'
-for q in [f'organizationUid:"{ORG}" AND {D} AND subject:"ορκωτών"',
-          f'organizationUid:"{ORG}" AND {D} AND (subject:"ορκωτών ελεγκτών" OR subject:"ορκωτό ελεγκτή")',
-          f'organizationUid:"{ORG}" AND {D} AND subject:"ορκωτό ελεγκτή"',
-          f'organizationUid:"{ORG}" AND {D} AND subject:"ορκωτο ελεγκτη"',
-          f'organizationUid:"{ORG}" AND {D} AND subject:"οικονομικών καταστάσεων"',
-          f'organizationUid:"{ORG}" AND {D} AND subject:"οικονομικων καταστασεων"',
-          f'organizationUid:"{ORG}" AND issueDate:[DT(2025-07-01T00:00:00) TO DT(2025-12-31T23:59:59)] AND subject:"οικονομικών καταστάσεων"',
-          f'organizationUid:"99222005" AND {D} AND subject:"εσωτερικού ελέγχου"']:
-    try:
-        r = S.get(DV, params={"q": q, "size": 5, "page": 0, "sort": "recent"}, timeout=60)
-        d = r.json() if r.ok else {}
-        info = d.get("info") or {}
-        decs = d.get("decisions") or []
-        print(r.status_code, info.get("total"), "|", q)
-        for x in decs[:3]:
-            print("    ", x.get("decisionTypeId"), x.get("issueDate"), (x.get("subject") or "")[:110])
-        if not r.ok: print("   ", r.text[:200])
-    except Exception as e:
-        print("ERR", q, e)
+def run(q, n=3, show_extra=False):
+    r = S.get(DV, params={"q": q, "size": 5, "page": 0, "sort": "recent"}, timeout=60)
+    d = r.json() if r.ok else {}
+    print(r.status_code, (d.get("info") or {}).get("total"), "|", q[:160])
+    if not r.ok: print("   ", r.text[:200])
+    for x in (d.get("decisions") or [])[:n]:
+        print("    ", x.get("decisionTypeId"), x.get("organizationId"), (x.get("subject") or "")[:110])
+        if show_extra: print("       EXTRA", json.dumps(x.get("extraFieldValues"), ensure_ascii=False)[:600])
+for q in [f'organizationUid:"{ORG}" AND {D} AND afm:"{AFM}"',
+          f'organizationUid:"{ORG}" AND {D} AND receiverAfm:"{AFM}"',
+          f'organizationUid:"{ORG}" AND {D} AND sponsorAfm:"{AFM}"',
+          f'organizationUid:"{ORG}" AND {D} AND "{AFM}"',
+          f'organizationUid:"{ORG}" AND {D} AND term:"{AFM}"',
+          f'{D} AND afm:"{AFM}"']:
+    try: run(q)
+    except Exception as e: print("ERR", e)
+print("--- payments of the org (to see the ΑΦΜ fields) ---")
+run(f'organizationUid:"{ORG}" AND {D} AND (decisionTypeUid:"Β.2.1" OR decisionTypeUid:"Β.2.2")', 2, True)
+print("--- option exercise decisions, nationally ---")
+run(f'{D} AND subject:"δικαιώματος προαίρεσης"', 5, True)
+run(f'{D} AND subject:"προαίρεσης"', 3)
