@@ -323,7 +323,7 @@ def main():
     # 2 · per-buyer backfill up to where the global feed starts
     gs = v["kh_global_since"]
     todo = [(k, c["lo"]) for k, c in sorted(ctx.items(), key=lambda t: t[1]["lo"])
-            if gs and lo < gs and (v["kh_org"].get(k) or "9999") > lo]
+            if gs and c["lo"] < gs and (v["kh_org"].get(k) or "9999") > c["lo"]]
     print(f"KH backfill: {len(todo)} buyers need it (doing ≤{MAX_BACKFILL_ORGS})")
     for i, (k, lo) in enumerate(todo[:MAX_BACKFILL_ORGS], 1):
         try:
