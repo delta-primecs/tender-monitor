@@ -502,6 +502,7 @@ TEMPLATE = r"""<!doctype html>
       apply(b); document.querySelectorAll(sel).forEach(x=>x.setAttribute('aria-pressed', x===b)); render();
     }));
   }
+  const TODAY=new Date().toLocaleDateString('sv-SE',{timeZone:'Europe/Athens'});
   const BYADAM={}; CONTRACTS.forEach(t=>BYADAM[t.adam]=t);
   async function liveCheck(btn){
     const t=BYADAM[btn.dataset.live]; const row=btn.closest('.row'); const slot=row.querySelector('.liveslot');
@@ -509,7 +510,7 @@ TEMPLATE = r"""<!doctype html>
     btn.disabled=true; btn.textContent='Έλεγχος…'; slot.className='liveslot liveres'; slot.textContent='Ρωτάω ΚΗΜΔΗΣ και Διαύγεια…';
     try{
       const ph=(MATCH.dv[svc]||[]).join('|');
-      const r=await fetch('/api/verify?org='+encodeURIComponent(t.k)+'&from='+t.lo+'&p='+encodeURIComponent(ph));
+      const r=await fetch('/api/verify?org='+encodeURIComponent(t.k)+'&from='+(t.lo<TODAY?t.lo:TODAY)+'&p='+encodeURIComponent(ph));
       if(!r.ok) throw new Error('HTTP '+r.status);
       const d=await r.json();
       const later=x=>x.id!==t.adam && (x.date||'')>=t.lo && (x.date||'')>(t.signed||'');
