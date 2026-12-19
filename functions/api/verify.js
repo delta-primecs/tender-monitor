@@ -19,7 +19,8 @@
 const KH = "https://cerpp.eprocurement.gov.gr/khmdhs-opendata/contract";
 const DV = "https://diavgeia.gov.gr/luminapi/opendata/search/advanced";
 const DV_TYPES = ["Δ.1", "Δ.2.1", "Δ.2.2", "Β.1.3", "2.4.7.1"];
-const MAX_KH_PAGES = 30;      // Cloudflare allows 50 subrequests per call
+const MAX_KH_PAGES = 18;      // Cloudflare allows 50 subrequests per call
+const MAX_EARLY_PAGES = 3;    // per early-stage endpoint (request / notice / auction)
 const MAX_DV_CALLS = 12;
 
 const json = (obj, status = 200) =>
@@ -30,11 +31,11 @@ const json = (obj, status = 200) =>
 
 function isoDay(d) { return d.toISOString().slice(0, 10); }
 
-async function khAll(org, from, to) {
+async function khAll(org, from, to, ep = "contract", maxPages = MAX_KH_PAGES) {
   const out = [];
   let total = null;
-  for (let page = 0; page < MAX_KH_PAGES; page++) {
-    const r = await fetch(`${KH}?page=${page}`, {
+  for (let page = 0; page < maxPages; page++) {
+    const r = await fetch(`${KH.replace(/contract$/, ep)}?page=${page}`, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify({ organizations: [org], dateFrom: from, dateTo: to }),
@@ -48,7 +49,8 @@ async function khAll(org, from, to) {
       out.push({
         id: c.referenceNumber,
         title: (c.title || c.subject || "").trim(),
-        date: (c.contractSignedDate || "").slice(0, 10),
+        date: (c.contractSignedDate || c.signedDate || c.submissionDate || "").slice(0, 10),
+        kind: ep,
         holder: mem.map(m => m.name).filter(Boolean).join(" / ") || null,
         vat: mem.map(m => String(m.vatNumber || "").trim()).filter(Boolean).join(" / ") || null,
         value: c.contractBudget || c.totalCostWithoutVAT || null,
@@ -97,10 +99,20 @@ export async function onRequestGet({ request }) {
   const phrases = (url.searchParams.get("p") || "").split("|").map(s => s.trim()).filter(Boolean).slice(0, 12);
   if (!/^\d+$/.test(org) || !/^\d{4}-\d{2}-\d{2}$/.test(from)) return json({ error: "org/from" }, 400);
   const to = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Athens" });
-  const [kh, dv] = await Promise.all([
+  // Early signs (Χανιά 14/12/2026 was an AWARD, not yet a contract):
+  //   request = πρωτογενές/εγκεκριμένο αίτημα, notice = πρόσκληση/προκήρυξη,
+  //   auction = απόφαση ανάθεσης/κατακύρωσης (ΑΔΑΜ …AWRD…)
+  const early = ["request", "notice", "auction"];
+  const [kh, dv, ...ea] = await Promise.all([
     khAll(org, from, to).catch(e => ({ list: [], ok: false, error: String(e) })),
     phrases.length ? dvAll(org, from, to, phrases).catch(e => ({ list: [], ok: false, error: String(e) }))
                    : Promise.resolve({ list: [], ok: false, error: "χωρίς φράσεις" }),
+    ...early.map(ep => khAll(org, from, to, ep, MAX_EARLY_PAGES).catch(e => ({ list: [], ok: false, error: String(e) }))),
   ]);
+  // merge the early-stage lists into kh so every caller checks them too
+  for (const e of ea) {
+    kh.list = kh.list.concat(e.list || []);
+    if (!e.ok) { kh.ok = false; kh.error = (kh.error ? kh.error + " · " : "") + (e.error || "ελλιπής απάντηση (αιτήματα/προσκλήσεις/αναθέσεις)"); }
+  }
   return json({ org, from, to, at: new Date().toISOString(), kh, dv });
 }

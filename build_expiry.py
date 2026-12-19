@@ -140,12 +140,19 @@ def collect(with_verify=True):
             it["nx"] = {"adam": nx["adam"], "signed": nx.get("signed"), "end": nx.get("end"),
                         "amount": nx.get("value"), "holder": nx.get("holder"),
                         "s": nx.get("subject") or ""}
+        # «Ετοίμασε μελέτη» (19/12/2026): internal audit of a Δήμος — give the
+        # page what the study request needs (history of this service at the buyer).
+        if r.get("service") == "Εσωτερικός έλεγχος" and (r.get("org") or "").startswith("ΔΗΜΟΣ "):
+            it["study"] = True
+            g = sorted(groups[(r.get("orgkey") or r.get("org"), r.get("service"))], key=lambda x: x.get("signed") or "")
+            it["ih"] = [[x.get("signed"), x.get("end"), x.get("value"), x.get("holder"), x["adam"]] for x in g][-6:]
+            it["tx"] = os.path.exists(os.path.join("docs", "contracts", r["adam"] + ".html"))
         items.append(it)
     if with_verify:
         verify(items)
     for it in items:
         it["k"] = it.pop("org_k", None)
-        it["hv"] = it.pop("_vat", None) if it["st"] == "none" else (it.pop("_vat", None) and None)
+        it["hv"] = it.pop("_vat", None) if (it["st"] == "none" or it.get("study")) else (it.pop("_vat", None) and None)
     items.sort(key=lambda x: x["end"])
     return items
 
@@ -402,6 +409,15 @@ TEMPLATE = r"""<!doctype html>
   .liveres.ok{border-color:#3ddc84}.liveres.warn{border-color:#e8a13a}.liveres.err{border-color:#ff5d52}
   .liveres div{margin:2px 0}
   .liveres .go{color:var(--link-ink);cursor:pointer;font-weight:600;margin-left:6px}
+  .studyb{font:inherit;font-size:12px;font-weight:700;color:#0a0e14;background:#5db0ff;border:0;border-radius:6px;padding:4px 10px;cursor:pointer}
+  .studyb:disabled{opacity:.6;cursor:wait}
+  #studymodal{position:fixed;inset:0;background:rgba(0,0,0,.6);display:none;align-items:center;justify-content:center;z-index:50}
+  #studymodal .box{background:var(--panel);border:1px solid var(--hair2);border-radius:10px;width:min(820px,92vw);max-height:86vh;display:flex;flex-direction:column;padding:16px;gap:10px}
+  #studymodal textarea{flex:1;min-height:340px;background:#0a0e14;color:var(--text);border:1px solid var(--hair2);border-radius:6px;padding:10px;font:12.5px/1.5 var(--mono)}
+  #studymodal .acts{display:flex;gap:8px;justify-content:flex-end;align-items:center}
+  #studymodal .acts span{margin-right:auto;color:var(--muted);font-size:12px}
+  #studymodal button{font:inherit;font-size:12.5px;padding:6px 12px;border-radius:6px;border:1px solid var(--hair2);background:transparent;color:var(--text);cursor:pointer}
+  #studymodal button.pri{background:#3ddc84;color:#0a0e14;border:0;font-weight:700}
   .empty{padding:34px 18px;text-align:center;color:var(--muted);font-size:14px;display:none}
   .foot{max-width:none;margin:16px auto 0;color:var(--muted);font-size:12.5px;line-height:1.55}
   .foot b{color:var(--text);font-weight:600}
@@ -551,6 +567,7 @@ TEMPLATE = r"""<!doctype html>
           (h.holder?' · <b>'+h.holder+'</b>':'')+' · '+h.title.slice(0,140)+
           '<span class="go" data-'+(h.src==='kh'?'adam':'ada')+'="'+h.id+'">Άνοιγμα ↗</span></div>').join('')+'</div>';
       }
+      const study=t.study?'<button class="studyb" data-study="'+t.adam+'" title="Ζωντανός έλεγχος + όλα τα στοιχεία για τη μελέτη, έτοιμα για επικόλληση στο Claude">📄 Ετοίμασε μελέτη</button>':'';
       const live=(t.st==='none'&&t.k)?'<button class="live" data-live="'+t.adam+'" title="Ρωτά ΤΩΡΑ το ΚΗΜΔΗΣ (όλες οι συμβάσεις του φορέα) και τη Διαύγεια">Έλεγχος τώρα</button>':'';
       let next='';
       if(t.nx){
@@ -561,7 +578,7 @@ TEMPLATE = r"""<!doctype html>
           '<span class="go" data-adam="'+n.adam+'" title="'+(n.s||'').replace(/"/g,'&quot;')+'">Άνοιγμα νέας ↗</span></div>';
       }
       const holder=t.holder?'<div class="holder">Ανάδοχος: <b>'+t.holder+'</b></div>':'';
-      a.innerHTML='<div class="chips">'+exp+ren+vf+live+amt+cats+'</div><div class="subject">'+(t.s||'(χωρίς τίτλο)')+'</div>'+holder+next+vh+'<div class="liveslot"></div>'+
+      a.innerHTML='<div class="chips">'+exp+ren+vf+live+study+amt+cats+'</div><div class="subject">'+(t.s||'(χωρίς τίτλο)')+'</div>'+holder+next+vh+'<div class="liveslot"></div>'+
         '<div class="meta"><span class="org">'+(t.org||'')+(t.region?' · '+t.region:'')+'</span>'+
         '<span class="open">Άνοιγμα σύμβασης <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M7 17L17 7M9 7h8v8"/></svg></span></div>';
       listEl.appendChild(a);
@@ -596,12 +613,13 @@ TEMPLATE = r"""<!doctype html>
       const kv=(d.kh.list||[]).filter(x=>later(x) && !rel(x) && (x.vat||'').split(' / ').some(v=>lv.has(v)));
       const when=new Date(d.at).toLocaleString('el-GR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
       const probs=[]; if(!d.kh.ok) probs.push('ΚΗΜΔΗΣ: '+(d.kh.error||'ελλιπής απάντηση')); if(!d.dv.ok) probs.push('Διαύγεια: '+(d.dv.error||'ελλιπής απάντηση'));
-      const head='Ζωντανός έλεγχος '+when+' · από '+fd(t.lo)+' · ΚΗΜΔΗΣ: '+(d.kh.list||[]).length+' συμβάσεις του φορέα · Διαύγεια: '+(d.dv.list||[]).length+' σχετικές αποφάσεις';
+      const head='Ζωντανός έλεγχος '+when+' · από '+fd(t.lo)+' · ΚΗΜΔΗΣ: '+(d.kh.list||[]).length+' έγγραφα του φορέα (αιτήματα, προσκλήσεις, αναθέσεις, συμβάσεις) · Διαύγεια: '+(d.dv.list||[]).length+' σχετικές αποφάσεις';
+      t._live={when,kh,dv,kv,probs,nkh:(d.kh.list||[]).length,ndv:(d.dv.list||[]).length,from:t.lo<TODAY?t.lo:TODAY};
       if(kh.length||dv.length||kv.length){
         slot.className='liveslot liveres warn';
         slot.innerHTML='<div><b>⚠ Βρέθηκαν σχετικά έγγραφα — μην στείλεις πριν τα δεις.</b></div><div>'+head+'</div>'+
-          kh.map(x=>'<div>ΚΗΜΔΗΣ σύμβαση · '+fd(x.date)+(x.holder?' · <b>'+x.holder+'</b>':'')+' · '+x.title.slice(0,140)+'<span class="go" data-adam="'+x.id+'">Άνοιγμα ↗</span></div>').join('')+
-          kv.map(x=>'<div>Ίδιος ανάδοχος · ΚΗΜΔΗΣ σύμβαση · '+fd(x.date)+' · '+x.title.slice(0,140)+'<span class="go" data-adam="'+x.id+'">Άνοιγμα ↗</span></div>').join('')+
+          kh.map(x=>'<div>ΚΗΜΔΗΣ '+(KL[x.kind]||'σύμβαση')+' · '+fd(x.date)+(x.holder?' · <b>'+x.holder+'</b>':'')+' · '+x.title.slice(0,140)+'<span class="go" data-adam="'+x.id+'">Άνοιγμα ↗</span></div>').join('')+
+          kv.map(x=>'<div>Ίδιος ανάδοχος · ΚΗΜΔΗΣ '+(KL[x.kind]||'σύμβαση')+' · '+fd(x.date)+' · '+x.title.slice(0,140)+'<span class="go" data-adam="'+x.id+'">Άνοιγμα ↗</span></div>').join('')+
           dv.map(x=>'<div>Διαύγεια '+(x.type||'')+' · '+fd(x.date)+' · '+x.title.slice(0,140)+'<span class="go" data-ada="'+x.id+'">Άνοιγμα ↗</span></div>').join('')+
           (probs.length?'<div>Προσοχή: '+probs.join(' · ')+'</div>':'');
       } else if(probs.length){
@@ -609,17 +627,71 @@ TEMPLATE = r"""<!doctype html>
         slot.innerHTML='<div><b>✗ Ο έλεγχος δεν ολοκληρώθηκε — δεν μπορώ να βεβαιώσω.</b></div><div>'+head+'</div><div>'+probs.join(' · ')+'</div>';
       } else {
         slot.className='liveslot liveres ok';
-        slot.innerHTML='<div><b>✓ Τίποτα σχετικό τώρα</b> — καμία νέα σύμβαση ή απόφαση για «'+svc+'».</div><div>'+head+'</div>'+
+        slot.innerHTML='<div><b>✓ Τίποτα σχετικό τώρα</b> — κανένα νέο αίτημα, πρόσκληση, ανάθεση, σύμβαση ή απόφαση για «'+svc+'».</div><div>'+head+'</div>'+
           '<div>Δεν φαίνονται: διαγωνισμός σε εξέλιξη χωρίς απόφαση ακόμα, ή δικαίωμα προαίρεσης μέσα στη σύμβαση — δες το έγγραφο.</div>';
       }
     }catch(err){
       slot.className='liveslot liveres err'; slot.innerHTML='<b>✗ Ο έλεγχος απέτυχε</b> ('+err.message+'). Δοκίμασε ξανά.';
+      t._live=null;
     }
     btn.disabled=false; btn.textContent='Έλεγχος τώρα';
+    return t._live;
+  }
+  const KL={contract:'σύμβαση',request:'αίτημα',notice:'πρόσκληση',auction:'απόφαση ανάθεσης'};
+  // ── «Ετοίμασε μελέτη»: live check, then everything the study needs, ready to paste ──
+  const money=v=>v==null?'—':Number(v).toLocaleString('el-GR',{minimumFractionDigits:2,maximumFractionDigits:2})+' €';
+  async function prepareStudy(btn){
+    const t=BYADAM[btn.dataset.study]; const row=btn.closest('.row');
+    btn.disabled=true; btn.textContent='Έλεγχος…';
+    const lb=row.querySelector('[data-live]');
+    const L=await liveCheck(lb||{dataset:{live:t.adam},closest:()=>row,disabled:false,textContent:''});
+    btn.disabled=false; btn.textContent='📄 Ετοίμασε μελέτη';
+    const fd=iso=>iso?new Date(iso).toLocaleDateString('el-GR',{day:'2-digit',month:'2-digit',year:'numeric'}):'—';
+    const lo=t.amount?Math.round(t.amount*0.80/500)*500:null, hi=t.amount?Math.round(t.amount*0.85/500)*500:null;
+    const lines=[];
+    lines.push('Ετοίμασε μελέτη εσωτερικού ελέγχου (template Δήμων).');
+    lines.push('');
+    lines.push('Φορέας: '+t.org+' · κωδ. ΚΗΜΔΗΣ/Διαύγεια '+t.k+(t.region?' · '+t.region:''));
+    lines.push('Τρέχουσα σύμβαση: ΑΔΑΜ '+t.adam+' · «'+t.s+'»');
+    lines.push('  ανάδοχος: '+(t.holder||'—')+(t.hv&&t.hv.length?' (ΑΦΜ '+t.hv.join(' / ')+')':''));
+    lines.push('  υπογραφή '+fd(t.signed)+' · λήξη '+fd(t.end)+' · '+money(t.amount)+' χωρίς ΦΠΑ');
+    lines.push('  κείμενο σύμβασης στο εργαλείο: '+(t.tx?'ΝΑΙ (docs/contracts/'+t.adam+'.html)':'όχι — ζήτα το PDF από το ΚΗΜΔΗΣ'));
+    if(t.ih&&t.ih.length){ lines.push('Ιστορικό εσωτερικού ελέγχου στον φορέα:');
+      t.ih.forEach(h=>lines.push('  · '+fd(h[0])+' → '+fd(h[1])+' · '+money(h[2])+' · '+(h[3]||'—')+' · '+h[4])); }
+    lines.push('Πρόταση ποσού: '+(lo?money(lo)+' – '+money(hi)+' χωρίς ΦΠΑ (−20% έως −15% του σημερινού, ίδια διάρκεια)':'—')+(lo&&lo<5000?' ⚠ κάτω από το κατώτατο 5.000 €':''));
+    if(L){
+      lines.push('Ζωντανός έλεγχος '+L.when+' (από '+fd(L.from)+'): ΚΗΜΔΗΣ '+L.nkh+' έγγραφα του φορέα (αιτήματα, προσκλήσεις, αναθέσεις, συμβάσεις), Διαύγεια '+L.ndv+' αποφάσεις.');
+      const f=[].concat(L.kh.map(x=>'ΚΗΜΔΗΣ '+(KL[x.kind]||'σύμβαση')+' '+fd(x.date)+' '+x.id+' «'+x.title.slice(0,120)+'»'),
+                         L.kv.map(x=>'Ίδιος ανάδοχος · ΚΗΜΔΗΣ '+(KL[x.kind]||'σύμβαση')+' '+fd(x.date)+' '+x.id+' «'+x.title.slice(0,120)+'»'),
+                         L.dv.map(x=>'Διαύγεια '+(x.type||'')+' '+fd(x.date)+' '+x.id+' «'+x.title.slice(0,120)+'»'));
+      if(f.length){ lines.push('  ⚠ ΒΡΕΘΗΚΑΝ σχετικά έγγραφα — έλεγξέ τα πριν τη μελέτη:'); f.forEach(x=>lines.push('    · '+x)); }
+      else lines.push('  ✓ Τίποτα σχετικό.');
+      if(L.probs.length) lines.push('  Προσοχή: '+L.probs.join(' · '));
+    } else lines.push('Ζωντανός έλεγχος: ΑΠΕΤΥΧΕ — να γίνει έλεγχος πριν τη μελέτη.');
+    openStudy(lines.join('\n'), L&&(L.kh.length||L.kv.length||L.dv.length));
+  }
+  function openStudy(text, warn){
+    let m=document.getElementById('studymodal');
+    if(!m){ m=document.createElement('div'); m.id='studymodal';
+      m.innerHTML='<div class="box"><b>Αίτημα μελέτης — επικόλλησέ το στη συνομιλία με το Claude</b><textarea readonly></textarea><div class="acts"><span></span><button data-x="close">Κλείσιμο</button><button class="pri" data-x="copy">Αντιγραφή</button></div></div>';
+      document.body.appendChild(m);
+      m.addEventListener('click',async e=>{
+        const x=e.target.dataset.x;
+        if(e.target===m||x==='close'){ m.style.display='none'; return; }
+        if(x==='copy'){ const ta=m.querySelector('textarea'); ta.select();
+          try{ await navigator.clipboard.writeText(ta.value); }catch(_){ try{ document.execCommand('copy'); }catch(__){} }
+          m.querySelector('.acts span').textContent='✓ Αντιγράφηκε'; }
+      });
+    }
+    m.querySelector('textarea').value=text;
+    m.querySelector('.acts span').textContent=warn?'⚠ Βρέθηκαν σχετικά έγγραφα — δες τα πριν προχωρήσεις':'';
+    m.style.display='flex';
   }
   listEl.addEventListener('click',e=>{
     const lb=e.target.closest('[data-live]');
     if(lb){ e.preventDefault(); e.stopPropagation(); liveCheck(lb); return; }
+    const sb=e.target.closest('[data-study]');
+    if(sb){ e.preventDefault(); e.stopPropagation(); prepareStudy(sb); return; }
     const g=e.target.closest('.go'); if(!g) return;
     e.preventDefault(); e.stopPropagation();
     const u=g.dataset.ada?'https://diavgeia.gov.gr/doc/'+g.dataset.ada:'https://cerpp.eprocurement.gov.gr/khmdhs-opendata/contract/attachment/'+g.dataset.adam;
