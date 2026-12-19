@@ -432,7 +432,7 @@ def parse(c):
              for obj in (c.get("objectDetailsList") or []) for cp in (obj.get("cpvs") or [])]
     service, check = classify(subject, codes)
     signed = (c.get("contractSignedDate") or "")[:10] or None
-    return {
+    out = {
         "adam": c.get("referenceNumber"),
         "org": (c.get("organization") or {}).get("value"),
         "orgkey": (c.get("organization") or {}).get("key"),
@@ -451,6 +451,12 @@ def parse(c):
         "subject_check": check or "unverified",
         "cpvs": codes,
     }
+    # An end date BEFORE signing is a data-entry error at ΚΗΜΔΗΣ. Set it aside
+    # here, exactly as enrich_store.tidy() does — otherwise every run saw
+    # "end None→X" against the tidied store and logged a fake UPDATED (19/12).
+    if out["end"] and signed and out["end"] < signed:
+        out["end_bad"], out["end"] = out["end"], None
+    return out
 
 
 def load_store():

@@ -5,11 +5,10 @@
     { key: "1", href: "index.html",       label: "Open tenders",     code: "OPEN" },
     { key: "2", href: "expiry.html",      label: "Expiry radar",     code: "EXP"  },
     { key: "3", href: "orgs.html",         label: "Orgs · φορείς",     code: "ORGS" },
-    { key: "4", href: "changes.html",     label: "What changed",     code: "CHG"  },
-    { key: "5", href: "regulation.html",  label: "Regulatory radar", code: "REG"  },
-    { key: "6", href: "contractors.html", label: "Contractors",      code: "CON"  },
-    { key: "7", href: "news.html",        label: "NEWS",              code: "NEWS" },
-    { key: "8", href: "chat.html",         label: "Chat",              code: "CHAT" },
+    { key: "4", href: "regulation.html",  label: "Regulatory radar", code: "REG"  },
+    { key: "5", href: "contractors.html", label: "Contractors",      code: "CON"  },
+    { key: "6", href: "news.html",        label: "NEWS",              code: "NEWS" },
+    { key: "7", href: "chat.html",         label: "Chat",              code: "CHAT" },
   ];
 
   // Φάκελος φορέα (Gödel DES/HDS/ERN-style). "ORG ωρωπου | εσωτερικος ελεγχος"
@@ -21,6 +20,12 @@
       return { href: "orgs.html" + (term ? "?acc=" + encodeURIComponent(term) : ""),
                label: "Orgs (πρώην Account Map)" + (term ? ' · "' + term + '"' : ""),
                code: "ACC" + (term ? " " + term : " <φορέας | υπηρεσία>") };
+    }
+    // CHG = the retired What changed page (19/12/2026): renewals now live in Expiry radar
+    if (head === "CHG") {
+      return { href: "expiry.html" + (term ? "?q=" + encodeURIComponent(term) : ""),
+               label: "Expiry radar (πρώην What changed)" + (term ? ' · "' + term + '"' : ""),
+               code: "CHG" + (term ? " " + term : "") };
     }
     const v = ORG_VIEWS[head];
     if (!v) return null;
@@ -108,7 +113,7 @@
       'placeholder="π.χ.  CON kps   ·   ORG ναουσα   ·   REG 4795   ·   DIAV οικονομικές καταστάσεις λιμενικό ταμείο">' +
       '<button id="densbtn" class="tc-dens" title="Πυκνότητα εμφάνισης">◧ Πυκνότητα</button>' +
       '<button id="themebtn" class="tc-theme" title="Θέμα για ΑΥΤΗ τη σελίδα (Gödel → Soft → Paper)">◐ Gödel</button>' +
-      '<span class="tc-hint">` για άνοιγμα · &lt;TAB&gt; &lt;όρος&gt; · CON EXP CHG REG OPEN NEWS ORGS · ORG/INC/NEXT &lt;φορέας&gt; · DIAV ↗</span>' +
+      '<span class="tc-hint">` για άνοιγμα · &lt;TAB&gt; &lt;όρος&gt; · CON EXP REG OPEN NEWS ORGS · ORG/INC/NEXT &lt;φορέας&gt; · DIAV ↗</span>' +
       '</div>' +
       '<div class="tc-list" id="tclist"></div>';
     nav.parentNode.insertBefore(bar, nav);

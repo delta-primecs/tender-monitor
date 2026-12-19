@@ -102,11 +102,6 @@ jobs:
         timeout-minutes: 2
         run: python dedupe_store.py
 
-      - name: 2 · What changed
-        continue-on-error: true
-        timeout-minutes: 15
-        run: python build_changes.py
-
       - name: 3 · Contractors
         continue-on-error: true
         timeout-minutes: 15
@@ -117,7 +112,7 @@ jobs:
         timeout-minutes: 20
         run: python build_regulation.py
 
-      - name: 6 · Expiry radar
+      - name: 6 · Expiry radar (+ renewal status; replaced What changed)
         continue-on-error: true
         timeout-minutes: 50
         run: python build_expiry.py

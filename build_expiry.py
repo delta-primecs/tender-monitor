@@ -1,5 +1,7 @@
 """
-EXPIRY RADAR — contracts still running, soonest to expire first.
+EXPIRY RADAR — contracts that end soon (or ended in the last ~6 months), each
+with its renewal status: renewed by the same contractor (ΑΦΜ), by another,
+extended by an amendment, or not renewed. Replaced the What changed page (19/12/2026).
 
 Rebuilt on the SAME contract store as ORGS / Contractors (data/contracts.jsonl),
 so every page gives the same answer. Was: its own live ΚΗΜΔΗΣ crawl (~18 min
@@ -28,31 +30,100 @@ SERVICE_ORDER = [
 ]
 
 
+PAST_DAYS = 182        # also show contracts that ended in the last ~6 months
+EARLY_DAYS = 180       # a successor signed more than this before the old end is
+                       # a parallel contract, not a renewal
+
+
+def _ok(r):
+    return not (r.get("superseded_by") or r.get("excluded") or r.get("dup")
+                or r.get("subject_check") == "mismatch")
+
+
+_ADAM_RE = __import__("re").compile(r"\d{2}SYMV\d{9}")
+
+
+def _successor(it, group, g_of):
+    """Earliest later contract of the same buyer for the same service, signed
+    no earlier than EARLY_DAYS before this one ends.
+    Amendments (τροποποίηση / παράταση) count only when they are about THIS
+    contract: they cite its ΑΔΑΜ, or cite no ΑΔΑΜ and are with the same
+    contractor. An amendment of some other contract is ignored.
+    A real new contract is preferred over an amendment.
+    Returns (record, is_amendment) or (None, False)."""
+    lo = (date.fromisoformat(it["end"]) - timedelta(days=EARLY_DAYS)).isoformat()
+    best = []
+    for r in group:
+        if r["adam"] == it["adam"]:
+            continue
+        sg = r.get("signed") or ""
+        if not (sg > (it.get("signed") or "") and sg >= lo):
+            continue
+        cited = set(_ADAM_RE.findall(r.get("subject") or ""))
+        amend = bool(r.get("amendment")) or bool(cited)
+        if amend:
+            if it["adam"] in cited:
+                pass
+            elif not cited and g_of.get(r["adam"]) and g_of.get(r["adam"]) == g_of.get(it["adam"]):
+                pass
+            else:
+                continue
+        best.append((amend, sg, r))
+    if not best:
+        return None, False
+    best.sort(key=lambda t: (t[0], t[1]))
+    return best[0][2], best[0][0]
+
+
 def collect():
-    today = date.today().isoformat()
-    forward = (date.today() + timedelta(days=FORWARD_LIMIT_DAYS)).isoformat()
-    items = []
+    from collections import defaultdict
+    from build_contractors import assign_groups
+    today = date.today()
+    lo = (today - timedelta(days=PAST_DAYS)).isoformat()
+    hi = (today + timedelta(days=FORWARD_LIMIT_DAYS)).isoformat()
+    rows = []
     with open(STORE, encoding="utf-8") as f:
         for line in f:
             line = line.strip()
-            if not line:
-                continue
-            r = json.loads(line)
-            if r.get("superseded_by") or r.get("excluded") or r.get("subject_check") == "mismatch":
-                continue
-            end = (r.get("end") or "")[:10]
-            if not end or not (today <= end <= forward):
-                continue
-            items.append({
-                "s": r.get("subject") or "",
-                "adam": r.get("adam"),
-                "end": end,
-                "amount": r.get("value"),
-                "org": r.get("org"),
-                "region": r.get("region"),
-                "holder": r.get("holder"),
-                "cats": [r.get("service")] if r.get("service") else [],
-            })
+            if line:
+                r = json.loads(line)
+                if _ok(r):
+                    rows.append(r)
+    # One contractor = one ΑΦΜ (same grouping as the Contractors page).
+    named = [{"holder": r["holder"], "vat": (r.get("holder_vat") or "").split(" / ")[0] or None, "_r": r}
+             for r in rows if r.get("holder")]
+    assign_groups(named)
+    g_of = {n["_r"]["adam"]: n["g"] for n in named}
+    groups = defaultdict(list)
+    for r in rows:
+        groups[(r.get("orgkey") or r.get("org"), r.get("service"))].append(r)
+
+    items = []
+    for r in rows:
+        end = (r.get("end") or "")[:10]
+        if not end or not (lo <= end <= hi):
+            continue
+        it = {
+            "s": r.get("subject") or "",
+            "adam": r.get("adam"),
+            "end": end,
+            "signed": r.get("signed"),
+            "amount": r.get("value"),
+            "org": r.get("org"),
+            "region": r.get("region"),
+            "holder": r.get("holder"),
+            "cats": [r.get("service")] if r.get("service") else [],
+        }
+        nx, amend = _successor(it, groups[(r.get("orgkey") or r.get("org"), r.get("service"))], g_of)
+        if not nx:
+            it["st"] = "none"
+        else:
+            same = bool(g_of.get(r["adam"])) and g_of.get(r["adam"]) == g_of.get(nx["adam"])
+            it["st"] = "amend" if amend else ("same" if same else "other")
+            it["nx"] = {"adam": nx["adam"], "signed": nx.get("signed"), "end": nx.get("end"),
+                        "amount": nx.get("value"), "holder": nx.get("holder"),
+                        "s": nx.get("subject") or ""}
+        items.append(it)
     items.sort(key=lambda x: x["end"])
     return items
 
@@ -75,7 +146,9 @@ def main():
     os.makedirs("docs", exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as f:
         f.write(build_html(items))
-    print(f"Wrote {OUT}: {len(items)} running contracts with a future end date.")
+    from collections import Counter
+    print(f"Wrote {OUT}: {len(items)} contracts (ended ≤{PAST_DAYS}d ago or running); "
+          f"renewal status {dict(Counter(i['st'] for i in items))}")
 
 
 TEMPLATE = r"""<!doctype html>
@@ -148,6 +221,17 @@ TEMPLATE = r"""<!doctype html>
   .org{font-size:12.5px;color:var(--muted)}
   .open{font-size:13px;color:var(--link-ink);font-weight:600;display:inline-flex;align-items:center;gap:4px;margin-left:auto}
   .row:hover .open{text-decoration:underline}
+  .ren{font-size:11.5px;font-weight:700;border-radius:5px;padding:3px 8px;border:1px solid currentColor}
+  .ren.same{color:#3ddc84;background:#0f2418}
+  .ren.other{color:#e8a13a;background:#2a2010}
+  .ren.amend{color:#5db0ff;background:#12233a}
+  .ren.none{color:#ff5d52;background:#2a1210}
+  .ren.wait{color:var(--muted);background:transparent;border-style:dashed}
+  .exp.past{color:var(--muted);background:transparent;border:1px solid var(--hair2)}
+  .next{margin-top:8px;font-size:12.5px;color:var(--text);border-left:2px solid var(--hair2);padding:2px 0 2px 10px}
+  .next b{color:var(--bright)}
+  .next .go{color:var(--link-ink);cursor:pointer;font-weight:600;margin-left:6px}
+  .next .go:hover{text-decoration:underline}
   .empty{padding:34px 18px;text-align:center;color:var(--muted);font-size:14px;display:none}
   .foot{max-width:none;margin:16px auto 0;color:var(--muted);font-size:12.5px;line-height:1.55}
   .foot b{color:var(--text);font-weight:600}
@@ -164,13 +248,21 @@ TEMPLATE = r"""<!doctype html>
 <div class="wrap">
   <div class="deskbar">
     <span class="db-title">EXPIRY RADAR</span>
-    <span class="db-sub">ΚΗΜΔΗΣ · running</span>
+    <span class="db-sub">ΚΗΜΔΗΣ · λήξεις & ανανεώσεις</span>
     <div class="db-filters">
       <div class="seg">
+        <button data-win="-1" aria-pressed="false" title="Έληξαν τους τελευταίους 6 μήνες">Έληξαν</button>
         <button data-win="90" aria-pressed="false">3μ</button>
         <button data-win="180" aria-pressed="false">6μ</button>
         <button data-win="365" aria-pressed="false">12μ</button>
         <button data-win="0" aria-pressed="true">Όλα</button>
+      </div>
+      <div class="seg" role="group" aria-label="Ανανέωση">
+        <button data-st="all" aria-pressed="true">Όλες</button>
+        <button data-st="none" aria-pressed="false">Χωρίς ανανέωση</button>
+        <button data-st="same" aria-pressed="false">Ίδιος ανάδοχος</button>
+        <button data-st="other" aria-pressed="false">Άλλος ανάδοχος</button>
+        <button data-st="amend" aria-pressed="false">Παράταση</button>
       </div>
       <div class="seg" id="seg-cat" role="group" aria-label="Category"></div>
       <div class="seg">
@@ -182,6 +274,7 @@ TEMPLATE = r"""<!doctype html>
     <div class="db-stats">
       <span><b id="stat-shown">0</b> εμφαν.</span>
       <span><b class="hot" id="stat-soon">0</b> ≤90ημ</span>
+      <span><b class="hot" id="stat-none">0</b> χωρίς ανανέωση</span>
       <span class="db-stamp">__STAMP__</span>
     </div>
     <input id="q" type="search" style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none" tabindex="-1" aria-hidden="true">
@@ -190,15 +283,16 @@ TEMPLATE = r"""<!doctype html>
   <div class="empty" id="empty">No contracts match these filters.</div>
 </div>
 <p class="foot">
-  Running contracts from <b>ΚΗΜΔΗΣ</b> across your categories, with the official <b>end date</b> the organisation registered.
-  Note: some contracts have <b>option-right extensions</b> that push the real end date later — always confirm in the document before acting.
-  Refreshes daily. Very long (3-year+) contracts signed a while ago may not yet appear.
+  Συμβάσεις από το <b>ΚΗΜΔΗΣ</b> στις κατηγορίες μας που λήγουν (ή έληξαν τους τελευταίους 6 μήνες), με την επίσημη <b>ημερομηνία λήξης</b>.
+  <b>Ανανέωση</b> = νεότερη σύμβαση του ίδιου φορέα για την ίδια υπηρεσία, υπογεγραμμένη το πολύ 6 μήνες πριν τη λήξη ή αργότερα.
+  Ίδιος / άλλος ανάδοχος κρίνεται με τον <b>ΑΦΜ</b>. Παράταση = τροποποίηση που αφορά τη συγκεκριμένη σύμβαση.
+  Πάντα επιβεβαίωσε στο έγγραφο πριν κινηθείς — κάποιες συμβάσεις έχουν δικαίωμα προαίρεσης που μεταθέτει τη λήξη.
 </p>
 <script>
   const CONTRACTS = __DATA__;
   const CATS = __CATS__;
   const NOW=Date.now(),DAY=86400000;
-  let win=0, catFilter='all', minValue=0;
+  let win=0, catFilter='all', minValue=0, stFilter='all';
   const listEl=document.getElementById('list'),emptyEl=document.getElementById('empty'),qEl=document.getElementById('q');
   const fmtMoney=n=>new Intl.NumberFormat('el-GR',{maximumFractionDigits:0}).format(n)+' €';
   const catClass=c=>c.startsWith('Account')?'Accounting':(c.startsWith('Consult')?'Consulting':'Audit');
@@ -207,12 +301,15 @@ TEMPLATE = r"""<!doctype html>
     const d=daysTo(iso); if(d===null) return {t:'—',c:''};
     const dt=new Date(iso).toLocaleDateString('el-GR',{day:'2-digit',month:'short',year:'numeric'});
     let c=''; if(d<=90)c='hot'; else if(d<=180)c='warn';
+    if(d<0){ const a=-d; return {t:'έληξε '+dt+' · πριν '+(a<=60?a+' ημ.':'~'+Math.round(a/30)+' μήνες'), c:'past'}; }
     const rel = d<=60 ? ('σε '+d+' ημ.') : ('σε ~'+Math.round(d/30)+' μήνες');
     return {t:'λήγει '+dt+' · '+rel, c};
   }
   function passes(t){
     const d=daysTo(t.end);
-    if(win!==0 && (d===null || d>win)) return false;
+    if(win===-1){ if(d===null || d>=0) return false; }
+    else if(win!==0 && (d===null || d<0 || d>win)) return false;
+    if(stFilter!=='all' && t.st!==stFilter) return false;
     if(catFilter!=='all' && !(t.cats||[]).includes(catFilter)) return false;
     if((t.amount||0) < minValue) return false;
     return true;
@@ -222,6 +319,7 @@ TEMPLATE = r"""<!doctype html>
     let rows=CONTRACTS.filter(passes);
     if(q)rows=rows.filter(t=>((t.s||'')+' '+(t.org||'')+' '+(t.holder||'')+' '+(t.adam||'')+' '+(t.cats||[]).join(' ')).toLowerCase().includes(q));
     rows.sort((a,b)=>(a.end||'9999').localeCompare(b.end||'9999'));
+    if(win===-1) rows.reverse();   // ended: most recent first
     listEl.innerHTML='';
     rows.forEach((t,idx)=>{
       const a=document.createElement('a');a.className='row';
@@ -231,15 +329,28 @@ TEMPLATE = r"""<!doctype html>
       const exp='<span class="exp '+e.c+'">'+e.t+'</span>';
       const amt=t.amount!=null?'<span class="amount">'+fmtMoney(t.amount)+'</span>':'<span class="amount unknown">Χωρίς αξία</span>';
       const cats=(t.cats||[]).map(c=>'<span class="cat">'+c+'</span>').join('');
+      const past=(daysTo(t.end)||0)<0;
+      const REN={same:'✓ Ανανεώθηκε · ίδιος ανάδοχος',other:'⇄ Ανανεώθηκε · άλλος ανάδοχος',amend:'↻ Παράταση / τροποποίηση',
+                 none: past?'✗ Έληξε χωρίς νέα σύμβαση':'○ Δεν έχει ανανεωθεί ακόμα'};
+      const ren='<span class="ren '+(t.st==='none'&&!past?'wait':t.st)+'">'+REN[t.st]+'</span>';
+      let next='';
+      if(t.nx){
+        const n=t.nx, sd=n.signed?new Date(n.signed).toLocaleDateString('el-GR',{day:'2-digit',month:'short',year:'numeric'}):'—';
+        const ed=n.end?new Date(n.end).toLocaleDateString('el-GR',{day:'2-digit',month:'short',year:'numeric'}):'—';
+        next='<div class="next">Νέα: <b>'+(n.holder||'—')+'</b> · υπογρ. '+sd+' · λήξη '+ed+
+          (n.amount!=null?' · '+fmtMoney(n.amount):'')+
+          '<span class="go" data-adam="'+n.adam+'" title="'+(n.s||'').replace(/"/g,'&quot;')+'">Άνοιγμα νέας ↗</span></div>';
+      }
       const holder=t.holder?'<div class="holder">Ανάδοχος: <b>'+t.holder+'</b></div>':'';
-      a.innerHTML='<div class="chips">'+exp+amt+cats+'</div><div class="subject">'+(t.s||'(χωρίς τίτλο)')+'</div>'+holder+
+      a.innerHTML='<div class="chips">'+exp+ren+amt+cats+'</div><div class="subject">'+(t.s||'(χωρίς τίτλο)')+'</div>'+holder+next+
         '<div class="meta"><span class="org">'+(t.org||'')+(t.region?' · '+t.region:'')+'</span>'+
         '<span class="open">Άνοιγμα σύμβασης <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M7 17L17 7M9 7h8v8"/></svg></span></div>';
       listEl.appendChild(a);
     });
     emptyEl.style.display=rows.length?'none':'block';
     document.getElementById('stat-shown').textContent=rows.length;
-    document.getElementById('stat-soon').textContent=CONTRACTS.filter(t=>{const d=daysTo(t.end);return d!==null&&d<=90;}).length;
+    document.getElementById('stat-soon').textContent=CONTRACTS.filter(t=>{const d=daysTo(t.end);return d!==null&&d>=0&&d<=90;}).length;
+    document.getElementById('stat-none').textContent=rows.filter(t=>t.st==='none').length;
   }
   document.getElementById('seg-cat').innerHTML='<button data-cat="all" aria-pressed="true">Όλα</button>'+
     CATS.map(c=>'<button data-cat="'+c+'">'+c+'</button>').join('');
@@ -248,7 +359,13 @@ TEMPLATE = r"""<!doctype html>
       apply(b); document.querySelectorAll(sel).forEach(x=>x.setAttribute('aria-pressed', x===b)); render();
     }));
   }
+  listEl.addEventListener('click',e=>{
+    const g=e.target.closest('.go'); if(!g) return;
+    e.preventDefault(); e.stopPropagation();
+    window.open('https://cerpp.eprocurement.gov.gr/khmdhs-opendata/contract/attachment/'+g.dataset.adam,'_blank','noopener');
+  });
   qEl.addEventListener('input',render);
+  wire('[data-st]', b=>stFilter=b.dataset.st);
   wire('[data-win]', b=>win=+b.dataset.win);
   wire('[data-cat]', b=>catFilter=b.dataset.cat);
   wire('[data-min]', b=>minValue=+b.dataset.min);
