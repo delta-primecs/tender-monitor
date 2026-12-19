@@ -112,6 +112,11 @@ jobs:
         timeout-minutes: 20
         run: python build_regulation.py
 
+      - name: 6a · Verify "not renewed" leads (ΚΗΜΔΗΣ all CPVs + Διαύγεια)
+        continue-on-error: true
+        timeout-minutes: 50
+        run: python verify_leads.py
+
       - name: 6 · Expiry radar (+ renewal status; replaced What changed)
         continue-on-error: true
         timeout-minutes: 50

@@ -75,7 +75,7 @@ def _successor(it, group, g_of):
     return best[0][2], best[0][0]
 
 
-def collect():
+def collect(with_verify=True):
     from collections import defaultdict
     from build_contractors import assign_groups
     today = date.today()
@@ -103,7 +103,12 @@ def collect():
         end = (r.get("end") or "")[:10]
         if not end or not (lo <= end <= hi):
             continue
+        lo_d = max(r.get("signed") or "",
+                   (date.fromisoformat(end) - timedelta(days=EARLY_DAYS)).isoformat())
         it = {
+            "lo": lo_d,
+            "org_k": str(r.get("orgkey") or ""),
+            "tc": r.get("subject_check") == "confirmed" and not r.get("amendment"),
             "s": r.get("subject") or "",
             "adam": r.get("adam"),
             "end": end,
@@ -124,8 +129,61 @@ def collect():
                         "amount": nx.get("value"), "holder": nx.get("holder"),
                         "s": nx.get("subject") or ""}
         items.append(it)
+    if with_verify:
+        verify(items)
+    for it in items:
+        it["k"] = it.pop("org_k", None)
     items.sort(key=lambda x: x["end"])
     return items
+
+
+VERIFY = "data/verify.json"
+
+
+def verify(items):
+    """Mark every "not renewed" lead:
+      ok      — title confirms the service, not an amendment, and BOTH ΚΗΜΔΗΣ
+                (all CPVs) and Διαύγεια cover the buyer from the earliest
+                possible renewal date to today with nothing related found
+      warn    — something related was found (shown, so you can judge)
+      title   — the contract's own title does not confirm the service
+      pending — coverage not complete yet (next runs fill it)"""
+    if not os.path.exists(VERIFY):
+        for it in items:
+            if it["st"] == "none":
+                it["vf"] = "title" if not it["tc"] else "pending"
+        return
+    v = json.load(open(VERIFY, encoding="utf-8"))
+    fresh = (date.today() - timedelta(days=1)).isoformat()
+    kh_fresh = (v.get("kh_until") or "") >= fresh
+    dv_fresh = (v.get("dv_until") or "") >= fresh
+    by_org = {}
+    for h in v["hits"]:
+        by_org.setdefault(h["org"], []).append(h)
+    for it in items:
+        if it["st"] != "none":
+            continue
+        svc = it["cats"][0] if it["cats"] else None
+        found = [h for h in by_org.get(it["org_k"], [])
+                 if h["id"] != it["adam"] and svc in h["svcs"] and (h["date"] or "") >= it["lo"]
+                 and (h["date"] or "") > (it.get("signed") or "")]
+        found.sort(key=lambda h: h["date"], reverse=True)
+        kh_cov = kh_fresh and (it["lo"] >= (v.get("kh_global_since") or "9999")
+                               or (v["kh_org"].get(it["org_k"]) or "9999") <= it["lo"])
+        dv_cov = dv_fresh and it["lo"] >= (v.get("dv_since") or "9999")
+        if found:
+            it["vf"] = "warn"
+            it["vh"] = [{k: h.get(k) for k in ("src", "id", "date", "title", "holder", "type")} for h in found[:4]]
+        elif not it["tc"]:
+            it["vf"] = "title"
+        elif not (kh_cov and dv_cov):
+            it["vf"] = "pending"
+        else:
+            it["vf"] = "ok"
+    stamp = min(v.get("kh_until") or "", v.get("dv_until") or "") or None
+    for it in items:
+        if it.get("vf") == "ok":
+            it["vt"] = stamp
 
 
 def categories(items):
@@ -133,10 +191,24 @@ def categories(items):
     return [s for s in SERVICE_ORDER if s in present] + sorted(present - set(SERVICE_ORDER))
 
 
+def match_spec():
+    """The nightly matcher's rules (verify_leads.py) for the page's live check."""
+    import ingest_contracts as ing
+    import verify_leads as vl
+    return {
+        "decide": [[svc, [k for k in kws if k not in vl.DROP_FROM_DECIDE]] for svc, kws in ing.TITLE_DECIDES],
+        "strict": vl.STRICT,
+        "neg": list(ing.NEGATIVE_KEYWORDS),
+        "it": sorted(ing.IT_NEGATIVES),
+        "dv": vl.DV_PHRASES,
+    }
+
+
 def build_html(items):
     stamp = datetime.now(ZoneInfo("Europe/Athens")).strftime("%d/%m · %H:%M")
     return (TEMPLATE
             .replace("__DATA__", json.dumps(items, ensure_ascii=False))
+            .replace("__MATCH__", json.dumps(match_spec(), ensure_ascii=False))
             .replace("__STAMP__", stamp)
             .replace("__CATS__", json.dumps(categories(items), ensure_ascii=False)))
 
@@ -148,7 +220,8 @@ def main():
         f.write(build_html(items))
     from collections import Counter
     print(f"Wrote {OUT}: {len(items)} contracts (ended ≤{PAST_DAYS}d ago or running); "
-          f"renewal status {dict(Counter(i['st'] for i in items))}")
+          f"renewal status {dict(Counter(i['st'] for i in items))}; "
+          f"verification {dict(Counter(i.get('vf') for i in items if i['st'] == 'none'))}")
 
 
 TEMPLATE = r"""<!doctype html>
@@ -232,6 +305,19 @@ TEMPLATE = r"""<!doctype html>
   .next b{color:var(--bright)}
   .next .go{color:var(--link-ink);cursor:pointer;font-weight:600;margin-left:6px}
   .next .go:hover{text-decoration:underline}
+  .vf{font-size:11.5px;font-weight:700;border-radius:5px;padding:3px 8px}
+  .vf.ok{color:#0a0e14;background:#3ddc84}
+  .vf.warn{color:#0a0e14;background:#e8a13a}
+  .vf.title,.vf.pending{color:var(--muted);border:1px dashed var(--hair2)}
+  .vh{margin-top:8px;font-size:12.5px;border-left:2px solid #e8a13a;padding:2px 0 2px 10px}
+  .vh div{margin:2px 0}
+  .vh .go{color:var(--link-ink);cursor:pointer;font-weight:600;margin-left:6px}
+  .sure{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text);cursor:pointer;user-select:none}
+  .live{font:inherit;font-size:12px;font-weight:600;color:var(--link-ink);background:transparent;border:1px solid var(--hair2);border-radius:6px;padding:3px 9px;cursor:pointer}
+  .liveres{margin-top:8px;font-size:12.5px;border-left:2px solid var(--hair2);padding:2px 0 2px 10px}
+  .liveres.ok{border-color:#3ddc84}.liveres.warn{border-color:#e8a13a}.liveres.err{border-color:#ff5d52}
+  .liveres div{margin:2px 0}
+  .liveres .go{color:var(--link-ink);cursor:pointer;font-weight:600;margin-left:6px}
   .empty{padding:34px 18px;text-align:center;color:var(--muted);font-size:14px;display:none}
   .foot{max-width:none;margin:16px auto 0;color:var(--muted);font-size:12.5px;line-height:1.55}
   .foot b{color:var(--text);font-weight:600}
@@ -264,6 +350,8 @@ TEMPLATE = r"""<!doctype html>
         <button data-st="other" aria-pressed="false">Άλλος ανάδοχος</button>
         <button data-st="amend" aria-pressed="false">Παράταση</button>
       </div>
+      <label class="sure" title="Κρύβει ό,τι δεν είναι επιβεβαιωμένο: τίτλος που δεν επιβεβαιώνει την υπηρεσία, τροποποιήσεις, και «χωρίς ανανέωση» που δεν επαληθεύτηκαν σε ΚΗΜΔΗΣ + Διαύγεια">
+        <input type="checkbox" id="sure" checked> Μόνο σίγουρα</label>
       <div class="seg" id="seg-cat" role="group" aria-label="Category"></div>
       <div class="seg">
         <button data-min="0" aria-pressed="true">€ όλα</button>
@@ -286,13 +374,38 @@ TEMPLATE = r"""<!doctype html>
   Συμβάσεις από το <b>ΚΗΜΔΗΣ</b> στις κατηγορίες μας που λήγουν (ή έληξαν τους τελευταίους 6 μήνες), με την επίσημη <b>ημερομηνία λήξης</b>.
   <b>Ανανέωση</b> = νεότερη σύμβαση του ίδιου φορέα για την ίδια υπηρεσία, υπογεγραμμένη το πολύ 6 μήνες πριν τη λήξη ή αργότερα.
   Ίδιος / άλλος ανάδοχος κρίνεται με τον <b>ΑΦΜ</b>. Παράταση = τροποποίηση που αφορά τη συγκεκριμένη σύμβαση.
+  <b>Μόνο σίγουρα</b> (προεπιλογή): ο τίτλος επιβεβαιώνει την υπηρεσία, δεν είναι τροποποίηση, και για τις «χωρίς ανανέωση»
+  ελέγχθηκαν <b>όλες</b> οι συμβάσεις του φορέα στο ΚΗΜΔΗΣ (κάθε CPV) και οι αποφάσεις του στη Διαύγεια (ανάθεση, διακήρυξη,
+  κατακύρωση, ανάληψη υποχρέωσης, αποφάσεις οργάνων) χωρίς να βρεθεί τίποτα σχετικό.
   Πάντα επιβεβαίωσε στο έγγραφο πριν κινηθείς — κάποιες συμβάσεις έχουν δικαίωμα προαίρεσης που μεταθέτει τη λήξη.
 </p>
 <script>
   const CONTRACTS = __DATA__;
   const CATS = __CATS__;
+  const MATCH = __MATCH__;
+  // ── same matcher as verify_leads.py (fold → stems; DECIDE wins alone) ──
+  const fold=t=>(t||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim();
+  const esc=x=>x.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  function pat(kw){
+    const k=fold(kw); const W='[\\p{L}\\p{N}_]';
+    const lead=/^[\p{L}\p{N}]/u.test(k)?'(?<!'+W+')':'';
+    let body=k.split(' ').map(esc).join(W+'*[^\\p{L}\\p{N}_]+');
+    if(kw.endsWith(' ')) body+='[^\\p{L}\\p{N}_]';
+    if(kw.startsWith(' ')) body='[^\\p{L}\\p{N}_]'+body;
+    return new RegExp(lead+body,'u');
+  }
+  const NEG=MATCH.neg.map(pat), NEG_NON_IT=MATCH.neg.filter(k=>!MATCH.it.includes(k)).map(pat);
+  const negs=svc=>svc==='Κυβερνοασφάλεια'?NEG_NON_IT:NEG;
+  const DEC=MATCH.decide.map(([s,k])=>[s,k.map(pat)]);
+  const STR=Object.entries(MATCH.strict).map(([s,k])=>[s,k.map(pat)]);
+  function servicesOf(title){
+    const t=fold(title); if(!t) return [];
+    for(const [s,rx] of DEC) if(rx.some(r=>r.test(t)) && !negs(s).some(r=>r.test(t))) return [s];
+    return STR.filter(([s,rx])=>rx.some(r=>r.test(t)) && !negs(s).some(r=>r.test(t))).map(([s])=>s);
+  }
   const NOW=Date.now(),DAY=86400000;
   let win=0, catFilter='all', minValue=0, stFilter='all';
+  const sureEl=document.getElementById('sure');
   const listEl=document.getElementById('list'),emptyEl=document.getElementById('empty'),qEl=document.getElementById('q');
   const fmtMoney=n=>new Intl.NumberFormat('el-GR',{maximumFractionDigits:0}).format(n)+' €';
   const catClass=c=>c.startsWith('Account')?'Accounting':(c.startsWith('Consult')?'Consulting':'Audit');
@@ -310,6 +423,7 @@ TEMPLATE = r"""<!doctype html>
     if(win===-1){ if(d===null || d>=0) return false; }
     else if(win!==0 && (d===null || d<0 || d>win)) return false;
     if(stFilter!=='all' && t.st!==stFilter) return false;
+    if(sureEl.checked){ if(!t.tc) return false; if(t.st==='none' && t.vf!=='ok') return false; }
     if(catFilter!=='all' && !(t.cats||[]).includes(catFilter)) return false;
     if((t.amount||0) < minValue) return false;
     return true;
@@ -333,6 +447,17 @@ TEMPLATE = r"""<!doctype html>
       const REN={same:'✓ Ανανεώθηκε · ίδιος ανάδοχος',other:'⇄ Ανανεώθηκε · άλλος ανάδοχος',amend:'↻ Παράταση / τροποποίηση',
                  none: past?'✗ Έληξε χωρίς νέα σύμβαση':'○ Δεν έχει ανανεωθεί ακόμα'};
       const ren='<span class="ren '+(t.st==='none'&&!past?'wait':t.st)+'">'+REN[t.st]+'</span>';
+      const fd=iso=>iso?new Date(iso).toLocaleDateString('el-GR',{day:'2-digit',month:'2-digit',year:'numeric'}):'—';
+      const VF={ok:'✓ Επαληθευμένο · ΚΗΜΔΗΣ + Διαύγεια · '+fd(t.vt), warn:'⚠ Πιθανή ανανέωση — έλεγξε',
+                title:'? Ο τίτλος δεν επιβεβαιώνει την υπηρεσία', pending:'… Επαλήθευση σε εξέλιξη'};
+      const vf=(t.st==='none'&&t.vf)?'<span class="vf '+t.vf+'" title="'+(t.vf==='ok'?'Ελέγχθηκαν όλες οι συμβάσεις του φορέα στο ΚΗΜΔΗΣ (όλα τα CPV) και οι αποφάσεις του στη Διαύγεια από '+fd(t.lo)+' έως '+fd(t.vt)+': τίποτα σχετικό.':'')+'">'+VF[t.vf]+'</span>':'';
+      let vh='';
+      if(t.vh&&t.vh.length){
+        vh='<div class="vh">Βρέθηκαν μετά από '+fd(t.lo)+':'+t.vh.map(h=>'<div>'+(h.src==='kh'?'ΚΗΜΔΗΣ σύμβαση':'Διαύγεια '+(h.type||''))+' · '+fd(h.date)+
+          (h.holder?' · <b>'+h.holder+'</b>':'')+' · '+h.title.slice(0,140)+
+          '<span class="go" data-'+(h.src==='kh'?'adam':'ada')+'="'+h.id+'">Άνοιγμα ↗</span></div>').join('')+'</div>';
+      }
+      const live=(t.st==='none'&&t.k)?'<button class="live" data-live="'+t.adam+'" title="Ρωτά ΤΩΡΑ το ΚΗΜΔΗΣ (όλες οι συμβάσεις του φορέα) και τη Διαύγεια">Έλεγχος τώρα</button>':'';
       let next='';
       if(t.nx){
         const n=t.nx, sd=n.signed?new Date(n.signed).toLocaleDateString('el-GR',{day:'2-digit',month:'short',year:'numeric'}):'—';
@@ -342,7 +467,7 @@ TEMPLATE = r"""<!doctype html>
           '<span class="go" data-adam="'+n.adam+'" title="'+(n.s||'').replace(/"/g,'&quot;')+'">Άνοιγμα νέας ↗</span></div>';
       }
       const holder=t.holder?'<div class="holder">Ανάδοχος: <b>'+t.holder+'</b></div>':'';
-      a.innerHTML='<div class="chips">'+exp+ren+amt+cats+'</div><div class="subject">'+(t.s||'(χωρίς τίτλο)')+'</div>'+holder+next+
+      a.innerHTML='<div class="chips">'+exp+ren+vf+live+amt+cats+'</div><div class="subject">'+(t.s||'(χωρίς τίτλο)')+'</div>'+holder+next+vh+'<div class="liveslot"></div>'+
         '<div class="meta"><span class="org">'+(t.org||'')+(t.region?' · '+t.region:'')+'</span>'+
         '<span class="open">Άνοιγμα σύμβασης <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M7 17L17 7M9 7h8v8"/></svg></span></div>';
       listEl.appendChild(a);
@@ -359,13 +484,51 @@ TEMPLATE = r"""<!doctype html>
       apply(b); document.querySelectorAll(sel).forEach(x=>x.setAttribute('aria-pressed', x===b)); render();
     }));
   }
+  const BYADAM={}; CONTRACTS.forEach(t=>BYADAM[t.adam]=t);
+  async function liveCheck(btn){
+    const t=BYADAM[btn.dataset.live]; const row=btn.closest('.row'); const slot=row.querySelector('.liveslot');
+    const svc=(t.cats||[])[0]; const fd=iso=>iso?new Date(iso).toLocaleDateString('el-GR',{day:'2-digit',month:'2-digit',year:'numeric'}):'—';
+    btn.disabled=true; btn.textContent='Έλεγχος…'; slot.className='liveslot liveres'; slot.textContent='Ρωτάω ΚΗΜΔΗΣ και Διαύγεια…';
+    try{
+      const ph=(MATCH.dv[svc]||[]).join('|');
+      const r=await fetch('/api/verify?org='+encodeURIComponent(t.k)+'&from='+t.lo+'&p='+encodeURIComponent(ph));
+      if(!r.ok) throw new Error('HTTP '+r.status);
+      const d=await r.json();
+      const rel=x=>x.id!==t.adam && servicesOf(x.title).includes(svc) && (x.date||'')>=t.lo && (x.date||'')>(t.signed||'');
+      const kh=(d.kh.list||[]).filter(rel), dv=(d.dv.list||[]).filter(rel);
+      const when=new Date(d.at).toLocaleString('el-GR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+      const probs=[]; if(!d.kh.ok) probs.push('ΚΗΜΔΗΣ: '+(d.kh.error||'ελλιπής απάντηση')); if(!d.dv.ok) probs.push('Διαύγεια: '+(d.dv.error||'ελλιπής απάντηση'));
+      const head='Ζωντανός έλεγχος '+when+' · από '+fd(t.lo)+' · ΚΗΜΔΗΣ: '+(d.kh.list||[]).length+' συμβάσεις του φορέα · Διαύγεια: '+(d.dv.list||[]).length+' σχετικές αποφάσεις';
+      if(kh.length||dv.length){
+        slot.className='liveslot liveres warn';
+        slot.innerHTML='<div><b>⚠ Βρέθηκαν σχετικά έγγραφα — μην στείλεις πριν τα δεις.</b></div><div>'+head+'</div>'+
+          kh.map(x=>'<div>ΚΗΜΔΗΣ σύμβαση · '+fd(x.date)+(x.holder?' · <b>'+x.holder+'</b>':'')+' · '+x.title.slice(0,140)+'<span class="go" data-adam="'+x.id+'">Άνοιγμα ↗</span></div>').join('')+
+          dv.map(x=>'<div>Διαύγεια '+(x.type||'')+' · '+fd(x.date)+' · '+x.title.slice(0,140)+'<span class="go" data-ada="'+x.id+'">Άνοιγμα ↗</span></div>').join('')+
+          (probs.length?'<div>Προσοχή: '+probs.join(' · ')+'</div>':'');
+      } else if(probs.length){
+        slot.className='liveslot liveres err';
+        slot.innerHTML='<div><b>✗ Ο έλεγχος δεν ολοκληρώθηκε — δεν μπορώ να βεβαιώσω.</b></div><div>'+head+'</div><div>'+probs.join(' · ')+'</div>';
+      } else {
+        slot.className='liveslot liveres ok';
+        slot.innerHTML='<div><b>✓ Τίποτα σχετικό τώρα</b> — καμία νέα σύμβαση ή απόφαση για «'+svc+'».</div><div>'+head+'</div>'+
+          '<div>Δεν φαίνονται: διαγωνισμός σε εξέλιξη χωρίς απόφαση ακόμα, ή δικαίωμα προαίρεσης μέσα στη σύμβαση — δες το έγγραφο.</div>';
+      }
+    }catch(err){
+      slot.className='liveslot liveres err'; slot.innerHTML='<b>✗ Ο έλεγχος απέτυχε</b> ('+err.message+'). Δοκίμασε ξανά.';
+    }
+    btn.disabled=false; btn.textContent='Έλεγχος τώρα';
+  }
   listEl.addEventListener('click',e=>{
+    const lb=e.target.closest('[data-live]');
+    if(lb){ e.preventDefault(); e.stopPropagation(); liveCheck(lb); return; }
     const g=e.target.closest('.go'); if(!g) return;
     e.preventDefault(); e.stopPropagation();
-    window.open('https://cerpp.eprocurement.gov.gr/khmdhs-opendata/contract/attachment/'+g.dataset.adam,'_blank','noopener');
+    const u=g.dataset.ada?'https://diavgeia.gov.gr/doc/'+g.dataset.ada:'https://cerpp.eprocurement.gov.gr/khmdhs-opendata/contract/attachment/'+g.dataset.adam;
+    window.open(u,'_blank','noopener');
   });
   qEl.addEventListener('input',render);
   wire('[data-st]', b=>stFilter=b.dataset.st);
+  sureEl.addEventListener('change',render);
   wire('[data-win]', b=>win=+b.dataset.win);
   wire('[data-cat]', b=>catFilter=b.dataset.cat);
   wire('[data-min]', b=>minValue=+b.dataset.min);
