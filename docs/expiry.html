@@ -150,7 +150,7 @@
       <span><b id="stat-shown">0</b> εμφαν.</span>
       <span><b class="hot" id="stat-soon">0</b> ≤90ημ</span>
       <span><b class="hot" id="stat-none">0</b> χωρίς ανανέωση</span>
-      <span class="db-stamp">20/12 · 14:07</span>
+      <span class="db-stamp">20/12 · 18:06</span>
     </div>
     <input id="q" type="search" style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none" tabindex="-1" aria-hidden="true">
   </div>
@@ -289,9 +289,15 @@
     btn.disabled=true; btn.textContent='Έλεγχος…'; slot.className='liveslot liveres'; slot.textContent='Ρωτάω ΚΗΜΔΗΣ και Διαύγεια…';
     try{
       const ph=(MATCH.dv[svc]||[]).join('|');
-      const r=await fetch('/api/verify?org='+encodeURIComponent(t.k)+'&from='+(t.lo<TODAY?t.lo:TODAY)+'&p='+encodeURIComponent(ph));
-      if(!r.ok) throw new Error('HTTP '+r.status);
-      const d=await r.json();
+      // one call per source (each gets its own Cloudflare subrequest budget), merged
+      const base='/api/verify?org='+encodeURIComponent(t.k)+'&from='+(t.lo<TODAY?t.lo:TODAY)+'&p='+encodeURIComponent(ph)+'&ep=';
+      const parts=await Promise.all(['contract','request','notice','auction','dv'].map(async ep=>{
+        try{ const r=await fetch(base+ep); if(!r.ok) throw new Error('HTTP '+r.status); return await r.json(); }
+        catch(e){ return ep==='dv'?{kh:{list:[],ok:true},dv:{list:[],ok:false,error:e.message}}:{kh:{list:[],ok:false,error:ep+' '+e.message},dv:{list:[],ok:true}}; }
+      }));
+      const d={at:(parts.find(x=>x.at)||{}).at||new Date().toISOString(),
+               kh:{list:[].concat(...parts.map(x=>x.kh.list||[])),ok:parts.every(x=>x.kh.ok),error:parts.map(x=>x.kh.error).filter(Boolean).join(' · ')},
+               dv:{list:[].concat(...parts.map(x=>x.dv.list||[])),ok:parts.every(x=>x.dv.ok),error:parts.map(x=>x.dv.error).filter(Boolean).join(' · ')}};
       const later=x=>x.id!==t.adam && (x.date||'')>=t.lo && (x.date||'')>(t.signed||'');
       const rel=x=>later(x) && (servicesOf(x.title).includes(svc) || similar(t.s,x.title));
       const kh=(d.kh.list||[]).filter(rel), dv=(d.dv.list||[]).filter(rel);

@@ -33,7 +33,7 @@ function isoDay(d) { return d.toISOString().slice(0, 10); }
 
 async function khAll(org, from, to, ep = "contract", maxPages = MAX_KH_PAGES) {
   const out = [];
-  let total = null;
+  let total = null, retried = false;
   for (let page = 0; page < maxPages; page++) {
     const r = await fetch(`${KH.replace(/contract$/, ep)}?page=${page}`, {
       method: "POST",
@@ -41,7 +41,9 @@ async function khAll(org, from, to, ep = "contract", maxPages = MAX_KH_PAGES) {
       body: JSON.stringify({ organizations: [org], dateFrom: from, dateTo: to }),
     });
     if (r.status === 404) return { list: out, ok: true, total: 0 };
-    if (!r.ok) return { list: out, ok: false, error: "ΚΗΜΔΗΣ HTTP " + r.status };
+    if (r.status >= 500 && !retried) { retried = true; page--; await new Promise(z => setTimeout(z, 1500)); continue; }
+    if (!r.ok) return { list: out, ok: false, error: "ΚΗΜΔΗΣ " + ep + " HTTP " + r.status };
+    retried = false;
     const d = await r.json();
     if (page === 0) total = d.totalElements ?? null;
     for (const c of d.content || []) {
@@ -58,7 +60,7 @@ async function khAll(org, from, to, ep = "contract", maxPages = MAX_KH_PAGES) {
     }
     if (d.last !== false) return { list: out, ok: total == null || out.length >= total, total };
   }
-  return { list: out, ok: false, total, error: "πάρα πολλές σελίδες" };
+  return { list: out, ok: false, total, error: ep + ": πάνω από " + maxPages * 20 + " έγγραφα" };
 }
 
 async function dvAll(org, from, to, phrases) {
@@ -99,6 +101,21 @@ export async function onRequestGet({ request }) {
   const phrases = (url.searchParams.get("p") || "").split("|").map(s => s.trim()).filter(Boolean).slice(0, 12);
   if (!/^\d+$/.test(org) || !/^\d{4}-\d{2}-\d{2}$/.test(from)) return json({ error: "org/from" }, 400);
   const to = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Athens" });
+  // ep=… → ONE source per call, so each gets the whole subrequest budget
+  // (a Δήμος can have 400+ ΚΗΜΔΗΣ documents in 6 months — 20/12/2026).
+  const ep = url.searchParams.get("ep");
+  if (ep) {
+    if (["contract", "request", "notice", "auction"].includes(ep)) {
+      const kh = await khAll(org, from, to, ep, 45).catch(e => ({ list: [], ok: false, error: String(e) }));
+      return json({ org, from, to, at: new Date().toISOString(), kh, dv: { list: [], ok: true } });
+    }
+    if (ep === "dv") {
+      const dv = phrases.length ? await dvAll(org, from, to, phrases).catch(e => ({ list: [], ok: false, error: String(e) }))
+                                : { list: [], ok: false, error: "χωρίς φράσεις" };
+      return json({ org, from, to, at: new Date().toISOString(), kh: { list: [], ok: true }, dv });
+    }
+    return json({ error: "ep" }, 400);
+  }
   // Early signs (Χανιά 14/12/2026 was an AWARD, not yet a contract):
   //   request = πρωτογενές/εγκεκριμένο αίτημα, notice = πρόσκληση/προκήρυξη,
   //   auction = απόφαση ανάθεσης/κατακύρωσης (ΑΔΑΜ …AWRD…)
