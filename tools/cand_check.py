@@ -32,7 +32,8 @@ def kh(ep, org, frm, to):
     return out, False
 
 items = bx.collect()
-cands = [x for x in items if x.get("cand")]
+only = sys.argv[1] if len(sys.argv) > 1 else None      # one buyer: python tools/cand_check.py 6179
+cands = [x for x in items if (x["k"] == only and x["st"] == "none") if only] if only else [x for x in items if x.get("cand")]
 today = date.today().isoformat()
 hits, report = [], []
 for x in cands:
