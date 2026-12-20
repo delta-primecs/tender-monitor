@@ -55,7 +55,6 @@ _DIMOS_ALIAS = {
     "ΔΗΜΟΣ ΝΕΑΣ ΦΙΛΑΔΕΛΦΕΙΑΣ - ΝΕΑΣ ΧΑΛΚΗΔΟΝΑΣ": "ΔΗΜΟΣ ΝΕΑΣ ΦΙΛΑΔΕΛΦΕΙΑΣ - ΝΕΑΣ ΧΑΛΚΗΔΟΝΟΣ",
     "ΔΗΜΟΣ ΝΙΚΑΙΑΣ - ΑΓΙΟΥ Ι. ΡΕΝΤΗ": "ΔΗΜΟΣ ΝΙΚΑΙΑΣ - ΑΓΙΟΥ ΙΩΑΝΝΗ ΡΕΝΤΗ",
     "ΔΗΜΟΣ ΣΑΛΑΜΙΝΑΣ": "ΔΗΜΟΣ ΣΑΛΑΜΙΝΟΣ",
-    "ΔΗΜΟΣ ΗΡΑΚΛΕΙΟΥ (ΚΡΗΤΗΣ)": "ΔΗΜΟΣ ΗΡΑΚΛΕΙΟΥ",
     "ΔΗΜΟΣ ΝΑΞΟΥ ΚΑΙ ΜΙΚΡΩΝ ΚΥΚΛΑΔΩΝ": "ΔΗΜΟΣ ΝΑΞΟΥ ΚΑΙ ΜΙΚΡΩΝ ΚΥΚΛΑΔΩΝ",
     "ΔΗΜΟΣ ΔΙΣΤΟΜΟΥ - ΑΡΑΧΟΒΑΣ - ΑΝΤΙΚΥΡΑΣ": "ΔΗΜΟΣ ΔΙΣΤΟΜΟΥ - ΑΡΑΧΟΒΑΣ - ΑΝΤΙΚΥΡΑΣ",
     "ΔΗΜΟΣ ΕΛΕΥΘΕΡΙΟΥ ΚΟΡΔΕΛΙΟΥ ΕΥΟΣΜΟΥ": "ΔΗΜΟΣ ΚΟΡΔΕΛΙΟΥ - ΕΥΟΣΜΟΥ",
@@ -73,20 +72,22 @@ def _dkey(name):
 
 
 def dimos_info(org):
-    """ΚΗΜΔΗΣ name of a Δήμος → {"pop", "gen", "net"} (ΕΛΣΤΑΤ 2021), or None."""
+    """ΚΗΜΔΗΣ name of a Δήμος → {"pop", "gen", "nomos", "net"} (ΕΛΣΤΑΤ 2021), or None.
+    nomos = header line of the study («ΝΟΜΟΣ ΦΘΙΩΤΙΔΑΣ»); Attica, Cyclades,
+    Dodecanese and split island units map to their old prefecture."""
     global _pop
     if _pop is None:
         _pop = {}
         if os.path.exists(POP):
             for k, v in json.load(open(POP, encoding="utf-8")).items():
-                _pop[_dkey(k)] = v
+                _pop[_dkey(k)] = dict(v, id=k)
     k = _dkey(org)
     v = _pop.get(_dkey(_DIMOS_ALIAS.get(k, k)))
     if not v:
         return None
     p = v["pop"]
     net = 14000 if p <= 10000 else 20000 if p <= 25000 else 28890
-    return {"pop": p, "gen": v["gen"], "net": net}
+    return {"id": v["id"], "pop": p, "gen": v["gen"], "nomos": v["nomos"], "net": net}
 
 
 def is_nis2(r):
@@ -114,11 +115,11 @@ def nis2_free():
             continue
         cyber = [r for r in rs if r.get("service") == "Κυβερνοασφάλεια" or is_nis2(r)]
         recent = [r for r in cyber if (r.get("signed") or "") >= NIS2_SINCE or not r.get("signed")]
-        key = info["gen"]
+        key = info["id"]
         if recent or key in seen:
             taken += bool(recent)
             if recent and key in seen:        # same Δήμος under another ΚΗΜΔΗΣ code
-                out = [o for o in out if o["gen"] != key]
+                out = [o for o in out if o["id"] != key]
             seen[key] = True
             continue
         seen[key] = True
@@ -844,7 +845,7 @@ TEMPLATE = r"""<!doctype html>
       lines.push('Πρόταση ποσού: '+money(net)+' χωρίς ΦΠΑ (κλιμάκιο πληθυσμού)'+(N.pop>100000?' ⚠ μεγάλος Δήμος — πιθανότατα με διαγωνισμό':''));
     }
     if(note) lines.push(note);
-    lines.push('spec: '+JSON.stringify({org_upper:t.org, place_gen:N.gen, net:net, title:inc?'(τίτλος αναδόχου, επόμενη περίοδος)':null, study_year:Y, budget_years:by}));
+    lines.push('spec: '+JSON.stringify({org_upper:t.org, nomos_upper:N.nomos, place_gen:N.gen, net:net, title:inc?'(τίτλος αναδόχου, επόμενη περίοδος)':null, study_year:Y, budget_years:by}));
     if(L){
       lines.push('Ζωντανός έλεγχος '+L.when+' (από '+fd(L.from)+'): ΚΗΜΔΗΣ '+L.nkh+' έγγραφα του φορέα (αιτήματα, προσκλήσεις, αναθέσεις, συμβάσεις), Διαύγεια '+L.ndv+' αποφάσεις.');
       const f=[].concat(L.kh.map(x=>'ΚΗΜΔΗΣ '+(KL[x.kind]||'σύμβαση')+' '+fd(x.date)+' '+x.id+' «'+x.title.slice(0,120)+'»'),
