@@ -34,6 +34,100 @@ import re as _re
 # A contract whose own title says it is an amendment / extension is not a lead:
 # the original's cycle matters, not this paper (Κορυδαλλός «ΤΡΟΠΟΠ ΤΗΣ 6765/2025…»).
 _AMEND_T = _re.compile(r"τροποπ|παρατασ|επεκτασ|προσθετ πραξ|συμπληρωματικ")
+
+# ── NIS2 study (20/12/2026) ─────────────────────────────────────────────────
+# A contract is "NIS2 work" if its (folded) title names the law, the directive,
+# the ΥΑΣΠΕ role or the national framework. «κυβερνοασφάλεια» alone is not
+# enough (firewalls, licences).
+_NIS2 = _re.compile(r"\bnis ?2\b|\bnis\b|5160|υασπε|2022/2555|1689/2025|υπευθυν ασφαλει")
+POP = "data/population_2021.json"      # ΕΛΣΤΑΤ census 2021, permanent population
+NIS2_SINCE = "2025-01-01"             # any cyber contract since → not "χωρίς σύμβαση"
+# ΚΗΜΔΗΣ name → ΕΛΣΤΑΤ name, where they differ (after accent/space folding)
+_DIMOS_ALIAS = {
+    "ΔΗΜΟΣ ΝΑΟΥΣΑΣ": "ΔΗΜΟΣ ΗΡΩΙΚΗΣ ΠΟΛΕΩΣ ΝΑΟΥΣΑΣ",
+    "ΔΗΜΟΣ ΚΑΣΟΥ": "ΔΗΜΟΣ ΗΡΩΙΚΗΣ ΝΗΣΟΥ ΚΑΣΟΥ",
+    "ΔΗΜΟΣ ΨΑΡΩΝ": "ΔΗΜΟΣ ΗΡΩΙΚΗΣ ΝΗΣΟΥ ΨΑΡΩΝ",
+    "ΔΗΜΟΣ ΑΛΙΑΡΤΟΥ": "ΔΗΜΟΣ ΑΛΙΑΡΤΟΥ - ΘΕΣΠΙΕΩΝ",
+    "ΔΗΜΟΣ ΣΤΥΛΙΔΑΣ": "ΔΗΜΟΣ ΣΤΥΛΙΔΟΣ",
+    "ΔΗΜΟΣ ΠΕΤΡΟΥΠΟΛΗΣ": "ΔΗΜΟΣ ΠΕΤΡΟΥΠΟΛΕΩΣ",
+    "ΔΗΜΟΣ ΗΛΙΟΥΠΟΛΗΣ": "ΔΗΜΟΣ ΗΛΙΟΥΠΟΛΕΩΣ",
+    "ΔΗΜΟΣ ΜΕΤΑΜΟΡΦΩΣΗΣ": "ΔΗΜΟΣ ΜΕΤΑΜΟΡΦΩΣΕΩΣ",
+    "ΔΗΜΟΣ ΝΕΑΣ ΦΙΛΑΔΕΛΦΕΙΑΣ - ΝΕΑΣ ΧΑΛΚΗΔΟΝΑΣ": "ΔΗΜΟΣ ΝΕΑΣ ΦΙΛΑΔΕΛΦΕΙΑΣ - ΝΕΑΣ ΧΑΛΚΗΔΟΝΟΣ",
+    "ΔΗΜΟΣ ΝΙΚΑΙΑΣ - ΑΓΙΟΥ Ι. ΡΕΝΤΗ": "ΔΗΜΟΣ ΝΙΚΑΙΑΣ - ΑΓΙΟΥ ΙΩΑΝΝΗ ΡΕΝΤΗ",
+    "ΔΗΜΟΣ ΣΑΛΑΜΙΝΑΣ": "ΔΗΜΟΣ ΣΑΛΑΜΙΝΟΣ",
+    "ΔΗΜΟΣ ΗΡΑΚΛΕΙΟΥ (ΚΡΗΤΗΣ)": "ΔΗΜΟΣ ΗΡΑΚΛΕΙΟΥ",
+    "ΔΗΜΟΣ ΝΑΞΟΥ ΚΑΙ ΜΙΚΡΩΝ ΚΥΚΛΑΔΩΝ": "ΔΗΜΟΣ ΝΑΞΟΥ ΚΑΙ ΜΙΚΡΩΝ ΚΥΚΛΑΔΩΝ",
+    "ΔΗΜΟΣ ΔΙΣΤΟΜΟΥ - ΑΡΑΧΟΒΑΣ - ΑΝΤΙΚΥΡΑΣ": "ΔΗΜΟΣ ΔΙΣΤΟΜΟΥ - ΑΡΑΧΟΒΑΣ - ΑΝΤΙΚΥΡΑΣ",
+    "ΔΗΜΟΣ ΕΛΕΥΘΕΡΙΟΥ ΚΟΡΔΕΛΙΟΥ ΕΥΟΣΜΟΥ": "ΔΗΜΟΣ ΚΟΡΔΕΛΙΟΥ - ΕΥΟΣΜΟΥ",
+    "ΔΗΜΟΣ ΚΑΛΑΜΠΑΚΑΣ": "ΔΗΜΟΣ ΜΕΤΕΩΡΩΝ",
+}
+_pop = None
+
+
+def _dkey(name):
+    import unicodedata
+    t = unicodedata.normalize("NFD", (name or "").upper().replace("A", "Α").replace("&", " ΚΑΙ "))
+    t = "".join(c for c in t if unicodedata.category(c) != "Mn")
+    t = " ".join(t.replace("-", " - ").split())
+    return t
+
+
+def dimos_info(org):
+    """ΚΗΜΔΗΣ name of a Δήμος → {"pop", "gen", "net"} (ΕΛΣΤΑΤ 2021), or None."""
+    global _pop
+    if _pop is None:
+        _pop = {}
+        if os.path.exists(POP):
+            for k, v in json.load(open(POP, encoding="utf-8")).items():
+                _pop[_dkey(k)] = v
+    k = _dkey(org)
+    v = _pop.get(_dkey(_DIMOS_ALIAS.get(k, k)))
+    if not v:
+        return None
+    p = v["pop"]
+    net = 14000 if p <= 10000 else 20000 if p <= 25000 else 28890
+    return {"pop": p, "gen": v["gen"], "net": net}
+
+
+def is_nis2(r):
+    import ingest_contracts as ing
+    return bool(_NIS2.search(ing._fold(r.get("subject") or "")))
+
+
+def nis2_free():
+    """Δήμοι with no cyber/NIS2 contract since NIS2_SINCE in the whole store
+    (every service, title-checked or not — conservative), with population
+    tier. Old cyber contracts are shown for context."""
+    from collections import defaultdict
+    by = defaultdict(list)
+    with open(STORE, encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                r = json.loads(line)
+                if (r.get("org") or "").startswith("ΔΗΜΟΣ ") and r.get("orgkey"):
+                    by[str(r["orgkey"])].append(r)
+    seen, out, taken = {}, [], 0
+    for k, rs in by.items():
+        org = max(rs, key=lambda r: r.get("signed") or "")["org"]
+        info = dimos_info(org)
+        if not info:
+            continue
+        cyber = [r for r in rs if r.get("service") == "Κυβερνοασφάλεια" or is_nis2(r)]
+        recent = [r for r in cyber if (r.get("signed") or "") >= NIS2_SINCE or not r.get("signed")]
+        key = info["gen"]
+        if recent or key in seen:
+            taken += bool(recent)
+            if recent and key in seen:        # same Δήμος under another ΚΗΜΔΗΣ code
+                out = [o for o in out if o["gen"] != key]
+            seen[key] = True
+            continue
+        seen[key] = True
+        last = max(cyber, key=lambda r: r.get("signed") or "") if cyber else None
+        out.append({"k": k, "org": org, "region": rs[0].get("region"), **info,
+                    "n": len(rs),
+                    "old": [last.get("signed"), (last.get("subject") or "")[:140], last.get("holder")] if last else None})
+    out.sort(key=lambda o: (-o["pop"]))
+    return out, taken
 _prior = {}
 GRACE_DAYS = 60     # renewals are often registered weeks after the old end date
 PAST_DAYS = 182        # also show contracts that ended in the last ~6 months
@@ -147,12 +241,19 @@ def collect(with_verify=True):
             g = sorted(groups[(r.get("orgkey") or r.get("org"), r.get("service"))], key=lambda x: x.get("signed") or "")
             it["ih"] = [[x.get("signed"), x.get("end"), x.get("value"), x.get("holder"), x["adam"]] for x in g][-6:]
             it["tx"] = os.path.exists(os.path.join("docs", "contracts", r["adam"] + ".html"))
+        # «Μελέτη NIS2» (20/12/2026): an expiring NIS2 contract of a Δήμος.
+        if (r.get("org") or "").startswith("ΔΗΜΟΣ ") and is_nis2(r):
+            info = dimos_info(r.get("org"))
+            if info:
+                it["nis2"] = info
+                g = sorted(groups[(r.get("orgkey") or r.get("org"), r.get("service"))], key=lambda x: x.get("signed") or "")
+                it["ih"] = [[x.get("signed"), x.get("end"), x.get("value"), x.get("holder"), x["adam"]] for x in g][-6:]
         items.append(it)
     if with_verify:
         verify(items)
     for it in items:
         it["k"] = it.pop("org_k", None)
-        it["hv"] = it.pop("_vat", None) if (it["st"] == "none" or it.get("study")) else (it.pop("_vat", None) and None)
+        it["hv"] = it.pop("_vat", None) if (it["st"] == "none" or it.get("study") or it.get("nis2")) else (it.pop("_vat", None) and None)
     items.sort(key=lambda x: x["end"])
     return items
 
@@ -297,6 +398,7 @@ def build_html(items):
     return (TEMPLATE
             .replace("__DATA__", json.dumps(items, ensure_ascii=False))
             .replace("__MATCH__", json.dumps(match_spec(), ensure_ascii=False))
+            .replace("__NIS2FREE__", json.dumps(nis2_free()[0], ensure_ascii=False))
             .replace("__STAMP__", stamp)
             .replace("__CATS__", json.dumps(categories(items), ensure_ascii=False)))
 
@@ -310,6 +412,9 @@ def main():
     print(f"Wrote {OUT}: {len(items)} contracts (ended ≤{PAST_DAYS}d ago or running); "
           f"renewal status {dict(Counter(i['st'] for i in items))}; "
           f"verification {dict(Counter(i.get('vf') for i in items if i['st'] == 'none'))}")
+    free, taken = nis2_free()
+    print(f"NIS2: {len(free)} Δήμοι without a cyber/NIS2 contract since {NIS2_SINCE} "
+          f"({taken} have one); {sum(1 for i in items if i.get('nis2'))} expiring NIS2 contracts")
 
 
 TEMPLATE = r"""<!doctype html>
@@ -411,6 +516,9 @@ TEMPLATE = r"""<!doctype html>
   .liveres .go{color:var(--link-ink);cursor:pointer;font-weight:600;margin-left:6px}
   .studyb{font:inherit;font-size:12px;font-weight:700;color:#0a0e14;background:#5db0ff;border:0;border-radius:6px;padding:4px 10px;cursor:pointer}
   .studyb:disabled{opacity:.6;cursor:wait}
+  .nisb{font:inherit;font-size:12.5px;font-weight:600;color:var(--text);background:var(--card);border:1px solid var(--hair2);border-radius:9px;padding:8px 11px;cursor:pointer}
+  .nisb[aria-pressed="true"]{background:#5db0ff;color:#0a0e14;border-color:#5db0ff}
+  .nisinfo{font-size:12.5px;color:var(--muted);margin:6px 0 2px}
   #studymodal{position:fixed;inset:0;background:rgba(0,0,0,.6);display:none;align-items:center;justify-content:center;z-index:50}
   #studymodal .box{background:var(--panel);border:1px solid var(--hair2);border-radius:10px;width:min(820px,92vw);max-height:86vh;display:flex;flex-direction:column;padding:16px;gap:10px}
   #studymodal textarea{flex:1;min-height:340px;background:#0a0e14;color:var(--text);border:1px solid var(--hair2);border-radius:6px;padding:10px;font:12.5px/1.5 var(--mono)}
@@ -453,6 +561,7 @@ TEMPLATE = r"""<!doctype html>
       <label class="sure" title="Κρύβει ό,τι δεν είναι επιβεβαιωμένο: τίτλος που δεν επιβεβαιώνει την υπηρεσία, τροποποιήσεις, και «χωρίς ανανέωση» που δεν επαληθεύτηκαν σε ΚΗΜΔΗΣ + Διαύγεια">
         <input type="checkbox" id="cand" checked> <b>Υποψήφιοι πελάτες</b></label>
       <label class="sure"><input type="checkbox" id="sure"> Χωρίς ευρήματα</label>
+      <button class="nisb" id="nisbtn" aria-pressed="false" title="Δήμοι χωρίς καμία σύμβαση κυβερνοασφάλειας/NIS2 στο ΚΗΜΔΗΣ από 1/1/2025 — με πρόταση ποσού ανά πληθυσμό">NIS2 · Δήμοι χωρίς σύμβαση</button>
       <div class="seg" id="seg-cat" role="group" aria-label="Category"></div>
       <div class="seg">
         <button data-min="0" aria-pressed="true">€ όλα</button>
@@ -484,6 +593,9 @@ TEMPLATE = r"""<!doctype html>
   const CONTRACTS = __DATA__;
   const CATS = __CATS__;
   const MATCH = __MATCH__;
+  const NIS2FREE = __NIS2FREE__;   // Δήμοι without a cyber/NIS2 contract since 1/1/2025
+  const BYK={}; NIS2FREE.forEach(o=>BYK[o.k]=o);
+  let nisMode=false;
   // ── same matcher as verify_leads.py (fold → stems; DECIDE wins alone) ──
   const fold=t=>(t||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim();
   const esc=x=>x.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
@@ -534,7 +646,32 @@ TEMPLATE = r"""<!doctype html>
     if((t.amount||0) < minValue) return false;
     return true;
   }
+  function renderNis(){
+    listEl.innerHTML='';
+    const fmtN=n=>Number(n).toLocaleString('el-GR');
+    const info=document.createElement('div'); info.className='nisinfo';
+    info.innerHTML='<b>'+NIS2FREE.length+'</b> Δήμοι χωρίς καμία σύμβαση κυβερνοασφάλειας ή NIS2 στο ΚΗΜΔΗΣ από 1/1/2025 (σε όλες τις κατηγορίες μας). '+
+      'Πριν τη μελέτη τρέχει ζωντανός έλεγχος ΚΗΜΔΗΣ (αιτήματα, προσκλήσεις, αναθέσεις, συμβάσεις) και Διαύγειας. Ποσό: έως 10.000 κατ. → 14.000 €, έως 25.000 → 20.000 €, πάνω → 28.890 € (χωρίς ΦΠΑ).';
+    listEl.appendChild(info);
+    NIS2FREE.forEach((o,idx)=>{
+      const a=document.createElement('div'); a.className='row'; a.style.animationDelay=Math.min(idx*12,260)+'ms';
+      const big=o.pop>100000?'<span class="vf warn">Μεγάλος Δήμος — πιθανότατα με διαγωνισμό ή μέσω δικής του εταιρείας</span>':'';
+      const old=o.old?'<div class="holder">Παλαιότερη σύμβαση κυβερνοασφάλειας: '+(o.old[0]||'—')+' · '+(o.old[2]?'<b>'+o.old[2]+'</b> · ':'')+o.old[1]+'</div>':'';
+      a.innerHTML='<div class="chips"><span class="ren none">○ Χωρίς σύμβαση NIS2 από 1/1/2025</span>'+big+
+        '<button class="live" data-nlive="'+o.k+'">Έλεγχος τώρα</button>'+
+        '<button class="studyb" data-nisk="'+o.k+'" title="Ζωντανός έλεγχος + στοιχεία για τη μελέτη NIS2, έτοιμα για επικόλληση στο Claude">📄 Μελέτη NIS2</button>'+
+        '<span class="amount">'+fmtMoney(o.net)+'</span><span class="cat">Πληθυσμός '+fmtN(o.pop)+'</span></div>'+
+        '<div class="subject">'+o.org+'</div>'+old+'<div class="liveslot"></div>'+
+        '<div class="meta"><span class="org">'+(o.region||'')+' · κωδ. '+o.k+'</span></div>';
+      listEl.appendChild(a);
+    });
+    emptyEl.style.display=NIS2FREE.length?'none':'block';
+    document.getElementById('stat-shown').textContent=NIS2FREE.length;
+  }
+  function nisT(o){ return {adam:'', k:o.k, org:o.org, region:o.region, s:'', signed:'', cats:['Κυβερνοασφάλεια'], hv:[],
+    lo:new Date(Date.now()-180*DAY).toLocaleDateString('sv-SE',{timeZone:'Europe/Athens'})}; }
   function render(){
+    if(nisMode){ renderNis(); return; }
     const q=qEl.value.trim().toLowerCase();
     let rows=CONTRACTS.filter(passes);
     if(q)rows=rows.filter(t=>((t.s||'')+' '+(t.org||'')+' '+(t.holder||'')+' '+(t.adam||'')+' '+(t.cats||[]).join(' ')).toLowerCase().includes(q));
@@ -568,6 +705,7 @@ TEMPLATE = r"""<!doctype html>
           '<span class="go" data-'+(h.src==='kh'?'adam':'ada')+'="'+h.id+'">Άνοιγμα ↗</span></div>').join('')+'</div>';
       }
       const study=t.study?'<button class="studyb" data-study="'+t.adam+'" title="Ζωντανός έλεγχος + όλα τα στοιχεία για τη μελέτη, έτοιμα για επικόλληση στο Claude">📄 Ετοίμασε μελέτη</button>':'';
+      const nis=(t.nis2&&t.st==='none')?'<button class="studyb" data-nis="'+t.adam+'" title="Ζωντανός έλεγχος + στοιχεία για τη μελέτη NIS2">📄 Μελέτη NIS2</button>':'';
       const live=(t.st==='none'&&t.k)?'<button class="live" data-live="'+t.adam+'" title="Ρωτά ΤΩΡΑ το ΚΗΜΔΗΣ (όλες οι συμβάσεις του φορέα) και τη Διαύγεια">Έλεγχος τώρα</button>':'';
       let next='';
       if(t.nx){
@@ -578,7 +716,7 @@ TEMPLATE = r"""<!doctype html>
           '<span class="go" data-adam="'+n.adam+'" title="'+(n.s||'').replace(/"/g,'&quot;')+'">Άνοιγμα νέας ↗</span></div>';
       }
       const holder=t.holder?'<div class="holder">Ανάδοχος: <b>'+t.holder+'</b></div>':'';
-      a.innerHTML='<div class="chips">'+exp+ren+vf+live+study+amt+cats+'</div><div class="subject">'+(t.s||'(χωρίς τίτλο)')+'</div>'+holder+next+vh+'<div class="liveslot"></div>'+
+      a.innerHTML='<div class="chips">'+exp+ren+vf+live+study+nis+amt+cats+'</div><div class="subject">'+(t.s||'(χωρίς τίτλο)')+'</div>'+holder+next+vh+'<div class="liveslot"></div>'+
         '<div class="meta"><span class="org">'+(t.org||'')+(t.region?' · '+t.region:'')+'</span>'+
         '<span class="open">Άνοιγμα σύμβασης <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M7 17L17 7M9 7h8v8"/></svg></span></div>';
       listEl.appendChild(a);
@@ -597,8 +735,8 @@ TEMPLATE = r"""<!doctype html>
   }
   const TODAY=new Date().toLocaleDateString('sv-SE',{timeZone:'Europe/Athens'});
   const BYADAM={}; CONTRACTS.forEach(t=>BYADAM[t.adam]=t);
-  async function liveCheck(btn){
-    const t=BYADAM[btn.dataset.live]; const row=btn.closest('.row'); const slot=row.querySelector('.liveslot');
+  async function liveCheck(btn, tt){
+    const t=tt||BYADAM[btn.dataset.live]; const row=btn.closest('.row'); const slot=row.querySelector('.liveslot');
     const svc=(t.cats||[])[0]; const fd=iso=>iso?new Date(iso).toLocaleDateString('el-GR',{day:'2-digit',month:'2-digit',year:'numeric'}):'—';
     btn.disabled=true; btn.textContent='Έλεγχος…'; slot.className='liveslot liveres'; slot.textContent='Ρωτάω ΚΗΜΔΗΣ και Διαύγεια…';
     try{
@@ -676,6 +814,48 @@ TEMPLATE = r"""<!doctype html>
     } else lines.push('Ζωντανός έλεγχος: ΑΠΕΤΥΧΕ — να γίνει έλεγχος πριν τη μελέτη.');
     openStudy(lines.join('\n'), L&&(L.kh.length||L.kv.length||L.dv.length));
   }
+  // ── «Μελέτη NIS2» (20/12/2026): incumbent (data-nis = ΑΔΑΜ) or Δήμος without contract (data-nisk = κωδ.) ──
+  async function prepareNis2(btn){
+    const row=btn.closest('.row'); const inc=btn.dataset.nis?BYADAM[btn.dataset.nis]:null;
+    const o=inc?null:BYK[btn.dataset.nisk]; const t=inc||nisT(o); const N=inc?inc.nis2:o;
+    btn.disabled=true; btn.textContent='Έλεγχος…';
+    const lb=row.querySelector('[data-live],[data-nlive]');
+    const L=await liveCheck(lb||{dataset:{},closest:()=>row,disabled:false,textContent:''}, t);
+    btn.disabled=false; btn.textContent='📄 Μελέτη NIS2';
+    const fd=iso=>iso?new Date(iso).toLocaleDateString('el-GR',{day:'2-digit',month:'2-digit',year:'numeric'}):'—';
+    const Y=+TODAY.slice(0,4), M=+TODAY.slice(5,7), by=M>=10?[Y+1,Y+2]:[Y,Y+1];
+    let net=N.net, note='';
+    const lines=['Ετοίμασε μελέτη NIS2 (template Δήμων).',''];
+    lines.push('Φορέας: '+t.org+' · κωδ. ΚΗΜΔΗΣ/Διαύγεια '+t.k+(t.region?' · '+t.region:''));
+    lines.push('Πληθυσμός (ΕΛΣΤΑΤ 2021): '+Number(N.pop).toLocaleString('el-GR')+' · «Δήμου '+N.gen+'»');
+    if(inc){
+      const lo=inc.amount?Math.round(inc.amount*0.80/500)*500:null, hi=inc.amount?Math.round(inc.amount*0.85/500)*500:null;
+      lines.push('Τρέχουσα σύμβαση NIS2: ΑΔΑΜ '+inc.adam+' · «'+inc.s+'»');
+      lines.push('  ανάδοχος: '+(inc.holder||'—')+(inc.hv&&inc.hv.length?' (ΑΦΜ '+inc.hv.join(' / ')+')':''));
+      lines.push('  υπογραφή '+fd(inc.signed)+' · λήξη '+fd(inc.end)+' · '+money(inc.amount)+' χωρίς ΦΠΑ');
+      if(inc.ih&&inc.ih.length){ lines.push('Ιστορικό στον φορέα:'); inc.ih.forEach(h=>lines.push('  · '+fd(h[0])+' → '+fd(h[1])+' · '+money(h[2])+' · '+(h[3]||'—')+' · '+h[4])); }
+      if(hi){ net=hi; lines.push('Πρόταση ποσού: '+money(lo)+' – '+money(hi)+' χωρίς ΦΠΑ (−20% έως −15% του σημερινού)'); }
+      if(net>=30000){ net=29500; note='⚠ Το −15% ξεπερνά το όριο απευθείας ανάθεσης (30.000 €): προτείνω 29.500 €.'; }
+      if(net<5000) note='⚠ κάτω από το κατώτατο 5.000 €';
+      lines.push('Τίτλος: όπως του αναδόχου, για την επόμενη περίοδο.');
+      lines.push('⚠ Ο Δήμος έχει ήδη κάνει NIS2: η ενότητα 3 «Υφιστάμενη κατάσταση» και το Παραδοτέο 1 (εγγραφή/ΥΑΣΠΕ) θέλουν προσαρμογή πριν την αποστολή.');
+    } else {
+      lines.push('Καμία σύμβαση κυβερνοασφάλειας/NIS2 στο ΚΗΜΔΗΣ από 1/1/2025.'+(o.old?' Παλαιότερη: '+(o.old[0]||'—')+' · '+(o.old[2]||'—')+' · «'+o.old[1]+'»':''));
+      lines.push('Πρόταση ποσού: '+money(net)+' χωρίς ΦΠΑ (κλιμάκιο πληθυσμού)'+(N.pop>100000?' ⚠ μεγάλος Δήμος — πιθανότατα με διαγωνισμό':''));
+    }
+    if(note) lines.push(note);
+    lines.push('spec: '+JSON.stringify({org_upper:t.org, place_gen:N.gen, net:net, title:inc?'(τίτλος αναδόχου, επόμενη περίοδος)':null, study_year:Y, budget_years:by}));
+    if(L){
+      lines.push('Ζωντανός έλεγχος '+L.when+' (από '+fd(L.from)+'): ΚΗΜΔΗΣ '+L.nkh+' έγγραφα του φορέα (αιτήματα, προσκλήσεις, αναθέσεις, συμβάσεις), Διαύγεια '+L.ndv+' αποφάσεις.');
+      const f=[].concat(L.kh.map(x=>'ΚΗΜΔΗΣ '+(KL[x.kind]||'σύμβαση')+' '+fd(x.date)+' '+x.id+' «'+x.title.slice(0,120)+'»'),
+                         L.kv.map(x=>'Ίδιος ανάδοχος · ΚΗΜΔΗΣ '+(KL[x.kind]||'σύμβαση')+' '+fd(x.date)+' '+x.id+' «'+x.title.slice(0,120)+'»'),
+                         L.dv.map(x=>'Διαύγεια '+(x.type||'')+' '+fd(x.date)+' '+x.id+' «'+x.title.slice(0,120)+'»'));
+      if(f.length){ lines.push('  ⚠ ΒΡΕΘΗΚΑΝ σχετικά έγγραφα — έλεγξέ τα πριν τη μελέτη:'); f.forEach(x=>lines.push('    · '+x)); }
+      else lines.push('  ✓ Τίποτα σχετικό.');
+      if(L.probs.length) lines.push('  Προσοχή: '+L.probs.join(' · '));
+    } else lines.push('Ζωντανός έλεγχος: ΑΠΕΤΥΧΕ — να γίνει έλεγχος πριν τη μελέτη.');
+    openStudy(lines.join('\n'), L&&(L.kh.length||L.kv.length||L.dv.length));
+  }
   function openStudy(text, warn){
     let m=document.getElementById('studymodal');
     if(!m){ m=document.createElement('div'); m.id='studymodal';
@@ -696,6 +876,10 @@ TEMPLATE = r"""<!doctype html>
   listEl.addEventListener('click',e=>{
     const lb=e.target.closest('[data-live]');
     if(lb){ e.preventDefault(); e.stopPropagation(); liveCheck(lb); return; }
+    const nl=e.target.closest('[data-nlive]');
+    if(nl){ e.preventDefault(); e.stopPropagation(); liveCheck(nl, nisT(BYK[nl.dataset.nlive])); return; }
+    const nb=e.target.closest('[data-nis],[data-nisk]');
+    if(nb){ e.preventDefault(); e.stopPropagation(); prepareNis2(nb); return; }
     const sb=e.target.closest('[data-study]');
     if(sb){ e.preventDefault(); e.stopPropagation(); prepareStudy(sb); return; }
     const g=e.target.closest('.go'); if(!g) return;
@@ -709,6 +893,9 @@ TEMPLATE = r"""<!doctype html>
   candEl.addEventListener('change',()=>{ if(candEl.checked){ win=0; stFilter='all';
     document.querySelectorAll('[data-win]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.win==='0'));
     document.querySelectorAll('[data-st]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.st==='all')); } render(); });
+  const nisBtn=document.getElementById('nisbtn');
+  nisBtn.textContent='NIS2 · Δήμοι χωρίς σύμβαση ('+NIS2FREE.length+')';
+  nisBtn.addEventListener('click',()=>{ nisMode=!nisMode; nisBtn.setAttribute('aria-pressed',nisMode); render(); });
   wire('[data-win]', b=>win=+b.dataset.win);
   wire('[data-cat]', b=>catFilter=b.dataset.cat);
   wire('[data-min]', b=>minValue=+b.dataset.min);
