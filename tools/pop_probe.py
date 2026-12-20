@@ -52,8 +52,8 @@ for row in ET.fromstring(z.read(sheet)).iter("{%s}row" % NS["m"]):
 print("rows:", len(rows))
 for x in rows[:15]:
     print("HEAD", x)
-keep = [x for x in rows if any("ΔΗΜΟΣ" in str(v).upper() or "ΔΗΜΟΥ" in str(v).upper() for v in x)]
-print("municipality-like rows:", len(keep))
+keep = [x for x in rows if len(x) > 5 and str(x[1]).strip() in ("3", "4", "5")]
+print("region/unit/municipality rows:", len(keep))
 print("POP_JSON_START")
 print(json.dumps(keep, ensure_ascii=False))
 print("POP_JSON_END")
