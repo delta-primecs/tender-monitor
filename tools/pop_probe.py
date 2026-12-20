@@ -1,35 +1,35 @@
-"""Dev: population of Greek municipalities (census 2021) from Wikidata.
+"""Dev: permanent population of Greek municipalities, census 2021 (ΕΛΣΤΑΤ).
 
-Prints one JSON object {label: population} between POP_JSON markers so it
-can be pulled from the run log. No secrets, read-only.
+Downloads ΕΛΣΤΑΤ's official "permanent population by settlement" workbook and
+prints every row that is a municipality total (level label ΔΗΜΟΣ) as JSON
+between POP_JSON markers, to be pulled from the run log. Read-only.
 """
+import io
 import json
-import requests
+import subprocess
+import sys
 
-Q = """
-SELECT ?m ?label ?pop ?date WHERE {
-  ?m wdt:P31 wd:Q1349648 .
-  ?m rdfs:label ?label FILTER(lang(?label) = "el") .
-  ?m p:P1082 ?st . ?st ps:P1082 ?pop .
-  OPTIONAL { ?st pq:P585 ?date }
-}"""
+subprocess.run([sys.executable, "-m", "pip", "install", "-q", "openpyxl"], check=True)
+import openpyxl  # noqa: E402
+import requests  # noqa: E402
 
-r = requests.get("https://query.wikidata.org/sparql",
-                 params={"query": Q, "format": "json"},
-                 headers={"User-Agent": "tender-monitor-dev/1.0"}, timeout=120)
+URL = ("https://www.statistics.gr/documents/20181/17286366/"
+       "MON_PLI_DHM_OIKISN_2021.xlsx")
+r = requests.get(URL, timeout=180, headers={"User-Agent": "Mozilla/5.0"})
 r.raise_for_status()
-best = {}
-for b in r.json()["results"]["bindings"]:
-    lab = b["label"]["value"]
-    pop = int(float(b["pop"]["value"]))
-    d = b.get("date", {}).get("value", "")[:10]
-    cur = best.get(lab)
-    if cur is None or d > cur[1]:
-        best[lab] = (pop, d)
-years = {}
-for p, d in best.values():
-    years[d[:4]] = years.get(d[:4], 0) + 1
-print("municipalities:", len(best), "by year:", years)
-print("POP_JSON_START")
-print(json.dumps({k: v for k, v in sorted(best.items())}, ensure_ascii=False))
-print("POP_JSON_END")
+wb = openpyxl.load_workbook(io.BytesIO(r.content), read_only=True, data_only=True)
+for ws in wb.worksheets:
+    print("sheet:", ws.title, ws.max_row, ws.max_column)
+    rows = list(ws.iter_rows(values_only=True))
+    for row in rows[:12]:
+        print("HEAD", row)
+    out = []
+    for row in rows:
+        cells = [c for c in row if c is not None]
+        if any(isinstance(c, str) and c.strip().upper().startswith("ΔΗΜΟΣ")
+               for c in cells):
+            out.append([str(c) for c in row])
+    print("municipality rows:", len(out))
+    print("POP_JSON_START")
+    print(json.dumps(out, ensure_ascii=False))
+    print("POP_JSON_END")
