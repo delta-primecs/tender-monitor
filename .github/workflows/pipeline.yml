@@ -107,6 +107,11 @@ jobs:
         timeout-minutes: 15
         run: python build_contractors.py
 
+      - name: 5a · ΦΕΚ watch (new Α΄/Β΄ issues)
+        continue-on-error: true
+        timeout-minutes: 25
+        run: python fek_watch.py
+
       - name: 5 · Regulatory radar
         continue-on-error: true
         timeout-minutes: 20

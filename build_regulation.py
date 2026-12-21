@@ -26,6 +26,10 @@ ORGS = {
     "100051206": "ΕΑΔ",       # Εθνική Αρχή Διαφάνειας — writes the standards
     "100054492": "ΥΠΕΣ",      # Υπουργείο Εσωτερικών — the starting-gun circulars
     "14065":     "Ελ.Συν.",   # Ελεγκτικό Συνέδριο — court decisions & procurement
+    # 21/12/2026: the NIS2 bodies were missing — the ΕΑΚ decision on incident
+    # reporting went unnoticed. ΕΑΚ's whole regulatory output is in scope.
+    "100091264": "ΕΑΚ",      # Εθνική Αρχή Κυβερνοασφάλειας (NIS2 authority)
+    "100054486": "ΥΠΨΗΔ",    # Υπουργείο Ψηφιακής Διακυβέρνησης (NIS2 ΚΥΑ)
 }
 
 # Bodies whose ENTIRE output is by mandate relevant to your services.
@@ -36,7 +40,7 @@ ORGS = {
 # administrative housekeeping (travel, payments, procurement); its actual
 # audit πορίσματα on Δήμοι live on elsyn.gr and need a separate scraper.
 # The topic filter keeps this feed clean without silencing the source.
-TRUST_ORGS = {"ΕΑΔ"}
+TRUST_ORGS = {"ΕΑΔ", "ΕΑΚ"}
 
 # Regulatory decision types.
 REG_TYPES = {
@@ -139,8 +143,22 @@ def collect():
     return items
 
 
+def fek_items():
+    """ΦΕΚ Α΄/Β΄ decisions found by fek_watch.py (data/fek_hits.json)."""
+    path = "data/fek_hits.json"
+    if not os.path.exists(path):
+        return []
+    out = []
+    for h in json.load(open(path, encoding="utf-8")):
+        out.append({"date": h.get("date"), "org": "ΦΕΚ", "type": f"{h['fek']} · {h.get('kind', '')}",
+                    "subject": h["title"], "url": h["url"], "topics": h.get("topics", []),
+                    "notes": h.get("notes", [])})
+    return out
+
+
 def main():
-    items = collect()
+    items = collect() + fek_items()
+    items.sort(key=lambda x: x.get("date") or "", reverse=True)
     os.makedirs("docs", exist_ok=True)
     athens = datetime.now(ZoneInfo("Europe/Athens"))
     html = (TEMPLATE
@@ -148,7 +166,7 @@ def main():
             .replace("__STAMP__", athens.strftime("%d/%m/%Y %H:%M")))
     with open(OUT, "w", encoding="utf-8") as f:
         f.write(html)
-    print(f"Wrote {OUT}: {len(items)} regulatory items from ΕΑΔ + ΥΠΕΣ.")
+    print(f"Wrote {OUT}: {len(items)} regulatory items (Διαύγεια: ΕΑΔ, ΥΠΕΣ, Ελ.Συν., ΕΑΚ, ΥΠΨΗΔ + ΦΕΚ Α΄/Β΄).")
 
 
 TEMPLATE = r"""<!doctype html>
@@ -202,6 +220,10 @@ TEMPLATE = r"""<!doctype html>
   .b{font-size:11px;font-weight:700;border-radius:5px;padding:2px 8px}
   .b.ΕΑΔ{background:var(--ead-bg);color:var(--ead)}
   .b.ΥΠΕΣ{background:var(--ypes-bg);color:var(--ypes)}
+  .b.ΦΕΚ{background:#3a2a10;color:#ffcf6e}
+  .b.ΕΑΚ,.b.ΥΠΨΗΔ{background:#10283a;color:#7cc4ff}
+  .tp{font-size:11px;color:var(--muted);border:1px solid var(--hair2);border-radius:5px;padding:1px 6px}
+  .note{font-size:12px;color:var(--muted);margin-top:4px}
   .t{font-size:11px;font-weight:600;border-radius:5px;padding:2px 8px;background:var(--type-bg);color:var(--type)}
   .subject{font-size:14px;font-weight:500}
   .open{font-size:12.5px;color:var(--link-ink);font-weight:600;margin-top:5px;display:inline-block}
@@ -219,12 +241,15 @@ TEMPLATE = r"""<!doctype html>
 <div class="wrap">
   <div class="deskbar">
     <span class="db-title">REGULATORY RADAR</span>
-    <span class="db-sub">ΕΑΔ + ΥΠΕΣ · Διαύγεια</span>
+    <span class="db-sub">Διαύγεια + ΦΕΚ</span>
     <div class="db-filters">
       <div class="seg">
         <button data-org="all" aria-pressed="true">Όλοι</button>
         <button data-org="ΕΑΔ" aria-pressed="false">ΕΑΔ</button>
         <button data-org="ΥΠΕΣ" aria-pressed="false">ΥΠΕΣ</button>
+        <button data-org="ΕΑΚ" aria-pressed="false">ΕΑΚ</button>
+        <button data-org="ΥΠΨΗΔ" aria-pressed="false">ΥΠΨΗΔ</button>
+        <button data-org="ΦΕΚ" aria-pressed="false">ΦΕΚ</button>
       </div>
       <div class="seg">
         <button data-win="90" aria-pressed="false">90ημ</button>
@@ -243,7 +268,8 @@ TEMPLATE = r"""<!doctype html>
   <div class="empty" id="empty" style="display:none"></div>
 </div>
 <p class="foot">
-  Μόνο από <b>ΕΑΔ</b> και <b>ΥΠΕΣ</b> · εγκύκλιοι/γνωμοδοτήσεις/κανονιστικά στους τομείς σου · εξαιρείται ο έλεγχος νομιμότητας, εκλογές, πόθεν έσχες.
+  Διαύγεια: <b>ΕΑΔ</b>, <b>ΥΠΕΣ</b>, <b>Ελ.Συν.</b>, <b>ΕΑΚ</b>, <b>ΥΠΨΗΔ</b> · εγκύκλιοι/γνωμοδοτήσεις/κανονιστικά στους τομείς σου.
+  <b>ΦΕΚ</b>: κάθε νέο τεύχος Α΄ και Β΄ διαβάζεται αυτόματα — αποφάσεις με τίτλο για NIS2, εσωτερικό έλεγχο, προσωπικά δεδομένα, κινδύνους, λογιστικά ΟΤΑ, και νόμοι που τροποποιούν τους ν. 5160/2024, 4795/2021, 4624/2019, 4990/2022.
   Μια νέα υποχρέωση εδώ = λόγος να καλέσεις κάθε Δήμο που δεν την έχει καλύψει ακόμη (δες Account map).
 </p>
 <script>
@@ -273,10 +299,13 @@ function render(){
     const el=document.createElement('div'); el.className='row';
     const d=daysAgo(e.date);
     const ago=d===0?'σήμερα':(d===1?'χθες':'πριν '+d+' ημ.');
-    el.innerHTML='<a class="block" target="_blank" rel="noopener" href="https://diavgeia.gov.gr/doc/'+e.ada+'">'+
-      '<div class="chips"><span class="b '+e.org+'">'+e.org+'</span><span class="t">'+e.type+'</span></div>'+
-      '<div class="subject">'+(e.subject||'')+'</div>'+
-      '<div class="open">Άνοιγμα στη Διαύγεια ↗</div></a>'+
+    const href=e.url||('https://diavgeia.gov.gr/doc/'+e.ada);
+    const tps=(e.topics||[]).map(t=>'<span class="tp">'+t+'</span>').join('');
+    const notes=(e.notes||[]).map(n=>'<div class="note">'+n+'</div>').join('');
+    el.innerHTML='<a class="block" target="_blank" rel="noopener" href="'+href+'">'+
+      '<div class="chips"><span class="b '+e.org+'">'+e.org+'</span><span class="t">'+e.type+'</span>'+tps+'</div>'+
+      '<div class="subject">'+(e.subject||'')+'</div>'+notes+
+      '<div class="open">'+(e.url?'Άνοιγμα ΦΕΚ (PDF) ↗':'Άνοιγμα στη Διαύγεια ↗')+'</div></a>'+
       '<div class="date">'+dmy(e.date)+'<br>'+ago+'</div>';
     listEl.appendChild(el);
   });
