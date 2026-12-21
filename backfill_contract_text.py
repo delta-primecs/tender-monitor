@@ -66,7 +66,9 @@ def pipeline_pass(max_new=50):
             if a and e and lo <= e <= hi and not r.get("superseded_by") \
                     and not os.path.exists(f"docs/contracts/{a}.html"):
                 want[a] = e
-    todo = sorted(want, key=want.get)
+    # the 2–6 month window (what Expiry shows by default) first, then the rest
+    w0, w1 = (today + timedelta(days=60)).isoformat(), (today + timedelta(days=183)).isoformat()
+    todo = sorted(want, key=lambda a: (not (w0 <= want[a] <= w1), want[a]))
     print(f"Contract text: {len(todo)} missing in the window ({lo} → {hi}); reading up to {max_new}")
     ok = failed = 0
     t0 = time.time()
