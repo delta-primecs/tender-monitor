@@ -9,7 +9,7 @@ import fek_watch as fw  # noqa: E402
 
 cases = [("2", 2025, 2186), ("2", 2025, 5472), ("2", 2025, 463), ("2", 2025, 4250), ("2", 2025, 4241),
          ("1", 2024, 195), ("1", 2026, 103)]
-cases += [("2", 2026, n) for n in range(7420, 7602)]
+cases += [("2", 2026, n) for n in (7444, 7511, 7587, 7600, 7601)]
 hits = total = 0
 for issue, year, num in cases:
     try:
@@ -28,6 +28,7 @@ for issue, year, num in cases:
         for t in ts:
             total += 1
             tp = fw.topics_of(t)
+            t = t.split(" ‖ ")[0]
             if tp and not fw.NOISE.search(fw.fold(t)):
                 hits += 1
                 print("HIT", fw.ISSUES[issue], num, year, tp, "|", t[:260])

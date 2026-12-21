@@ -59,7 +59,7 @@ TOPICS = {
 }
 TOPIC_RX = {k: re.compile(v) for k, v in TOPICS.items()}
 NOISE = re.compile(r"υπαγωγ\w* (?:στις διαταξεις|επενδυσ)|αναπτυξιακ\w* νομ|μετακλησ|μεταταξ|"
-                   r"ανακηρυξ|πολεοδομ|χρηση γης|κινηση\w* εκτος εδρας")
+                   r"ανακηρυξ|πολεοδομ|χρηση γης|κινηση\w* εκτος εδρας|υπερωριακ|καθ.? υπερβαση του υποχρεωτικου ωραριου")
 CONTENTS = re.compile(r"Π\s*Ε\s*Ρ\s*Ι\s*Ε\s*Χ\s*Ο\s*Μ\s*Ε\s*Ν\s*Α")
 
 
@@ -118,6 +118,14 @@ def contents_titles(txt):
     e = re.search(r"Έχοντας υπόψη|ΕΧΟΝΤΑΣ ΥΠΟΨΗ|Αφού έλαβ|Λαμβάνοντας υπόψη|Έχοντας υπ['’]όψη", body[start:])
     t = body[start: start + (e.start() if e else 700)][:900]
     t = re.sub(r"^\s*(?:ΑΠΟΦΑΣΕΙΣ|ΑΠΟΦΑΣΗ)\s*", "", t)
+    # In single-decision issues the reading order can put the preamble before
+    # the title (e.g. ΚΥΑ 1689/2025, Β΄ 2186): match topics on the first page.
+    if not topics_of(t):
+        first = body[:4000]
+        if topics_of(first):
+            m2 = re.search(r"Αριθμ\.[^Έ]{5,400}", first)
+            shown = (m2.group(0) if m2 else t)[:700]
+            return [shown + " ‖ " + first]
     return [re.sub(r"(\w)- (\w)", r"\1\2", t)[:600]]
 
 
@@ -181,6 +189,7 @@ def run():
             if issue == "2":
                 for t in contents_titles(txt):
                     tp = topics_of(t)
+                    t = t.split(" ‖ ")[0]
                     if tp and not NOISE.search(fold(t)) and (fek, t[:80]) not in seen:
                         hits.append({"date": date, "fek": fek, "url": url, "title": t, "topics": tp, "kind": "Απόφαση"})
                         seen.add((fek, t[:80]))
