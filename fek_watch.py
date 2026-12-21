@@ -54,7 +54,8 @@ TOPICS = {
     "Εσωτερικός έλεγχος": r"εσωτερικ\w* ελεγχ|4795/2021|μοναδ\w* εσωτερικου ελεγχου|επιτροπ\w* ελεγχου|εθνικη αρχη διαφανειας",
     "Προστασία δεδομένων": r"προστασια\w* (?:των )?(?:φυσικων προσωπων|προσωπικων δεδομενων|δεδομενων προσωπικου)|4624/2019|υπευθυν\w* προστασιας δεδομενων|2016/679",
     "Διαχείριση κινδύνων / Ακεραιότητα": r"διαχειριση\w* κινδυν|χαρτογραφηση\w* κινδυν|ακεραιοτητ|4990/2022|καταγγελ\w* παραβασεων",
-    "Λογιστικά / Ελεγκτικά ΟΤΑ": r"ορκωτ\w* ελεγκτ|διπλογραφικ|λογιστικ\w* σχεδι\w* (?:γενικης κυβερνησης|δημοσιου)|οικονομικ\w* καταστασε\w* (?:των )?(?:δημων|οτα)|407/2010|κωδικ\w* τοπικης αυτοδιοικησης|5314/2026",
+    "Λογιστικά / Ελεγκτικά ΟΤΑ": r"ορκωτ\w* ελεγκτ|λογιστικ\w* σχεδι\w* (?:γενικης κυβερνησης|δημοσιου)|"
+                                 r"(?:ελεγχ|συνταξ|καταρτισ)\w* (?:των )?οικονομικ\w* καταστασε\w*|^κωδικας τοπικης αυτοδιοικησης",
 }
 TOPIC_RX = {k: re.compile(v) for k, v in TOPICS.items()}
 NOISE = re.compile(r"υπαγωγ\w* (?:στις διαταξεις|επενδυσ)|αναπτυξιακ\w* νομ|μετακλησ|μεταταξ|"
@@ -71,7 +72,8 @@ def pdf_text(issue, year, num):
     with tempfile.NamedTemporaryFile(suffix=".pdf") as f:
         f.write(r.content)
         f.flush()
-        out = subprocess.run(["pdftotext", "-layout", f.name, "-"], capture_output=True, text=True, timeout=120)
+        # reading order (no -layout): two-column first pages stay in column order
+        out = subprocess.run(["pdftotext", f.name, "-"], capture_output=True, text=True, timeout=120)
     return url, out.stdout
 
 
@@ -100,10 +102,13 @@ def contents_titles(txt):
         titles = []
         for j in range(1, len(parts) - 1, 2):
             t = " ".join(parts[j + 1].split())
+            # a title ends at its page number (5-digit running page) or where
+            # the first decision body starts
+            t = re.split(r"\s\d{4,6}(?:\s|$)|\sΑΠΟΦΑΣΕΙΣ\s|\sΑριθμ\.", t)[0]
             t = re.sub(r"\s*\d+\s*$", "", t)         # trailing page number
             t = re.sub(r"(\w)- (\w)", r"\1\2", t)   # de-hyphenate
             if len(t) > 15:
-                titles.append(t)
+                titles.append(t[:500])
         if titles:
             return titles
     # single-decision issue: «Αριθμ. …» + title, up to «Έχοντας υπόψη» / the issuer
@@ -112,7 +117,7 @@ def contents_titles(txt):
                   r"Ο ΥΠΟΥΡΓΟΣ|Η ΥΠΟΥΡΓΟΣ|ΟΙ ΥΠΟΥΡΓΟΙ|Ο ΥΦΥΠΟΥΡΓΟΣ|Η ΥΦΥΠΟΥΡΓΟΣ|Ο ΔΙΟΙΚΗΤΗΣ|Ο ΓΕΝΙΚΟΣ|Η ΓΕΝΙΚΗ|"
                   r"Η ΟΛΟΜΕΛΕΙΑ|ΤΟ ΔΙΟΙΚΗΤΙΚΟ|Η ΕΠΙΤΡΟΠΗ|Ο ΠΡΟΕΔΡΟΣ)", body)
     t = m.group(1) if m else body[300:900]
-    return [re.sub(r"(\w)- (\w)", r"\1\2", t)]
+    return [re.sub(r"(\w)- (\w)", r"\1\2", t)[:600]]
 
 
 def law_title(txt):
@@ -181,7 +186,7 @@ def run():
                         new += 1
             else:
                 t = law_title(txt)
-                tp = topics_of(t)
+                tp = topics_of(fold(t).split(" — ")[-1])
                 snips = body_mentions(txt)
                 if (tp or snips) and (fek, t[:80]) not in seen:
                     hits.append({"date": date, "fek": fek, "url": url, "title": t,
