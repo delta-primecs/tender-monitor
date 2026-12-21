@@ -29,6 +29,8 @@ import build_expiry as be  # noqa: E402
 from clause_reader import contract_text, read_clauses  # noqa: E402
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else "docs/expiry2.html"
+STATE = "data/expiry2_state.json"   # last category per ΑΔΑΜ → what changed, and when
+CHANGE_DAYS = 7
 ONE_OFF = {"Επιχειρηματική / οικονομική συμβουλευτική", "Χαρτογράφηση / Οργάνωση", "Διαχείριση κινδύνων"}
 
 
@@ -167,13 +169,33 @@ def build():
         it["tx"] = os.path.exists(os.path.join("docs", "contracts", it["adam"] + ".html"))
         out.append({k: it.get(k) for k in ("adam", "org", "region", "s", "end", "days", "amount", "holder",
                                             "cats", "cat", "why", "clause", "cl_ev", "hist", "tx")})
+    # ── daily changes: compare with the previous run's categories ──
+    first_run = not os.path.exists(STATE)
+    st = {} if first_run else json.load(open(STATE, encoding="utf-8"))
+    tday = today.isoformat()
+    for o in out:
+        prev = st.get(o["adam"])
+        if prev is None:
+            rec = {"cat": o["cat"], "chg": None if first_run else tday, "prev": None, "new": not first_run}
+        elif prev["cat"] != o["cat"]:
+            rec = {"cat": o["cat"], "chg": tday, "prev": prev["cat"], "new": False, "why": o["why"][0]}
+        else:
+            rec = prev
+        st[o["adam"]] = rec
+        if rec.get("chg") and (today - date.fromisoformat(rec["chg"])).days <= CHANGE_DAYS:
+            o["chg"], o["prev"], o["new"] = rec["chg"], rec.get("prev"), rec.get("new")
+    live = {o["adam"] for o in out}
+    st = {a: v for a, v in st.items() if a in live}
+    os.makedirs("data", exist_ok=True)
+    json.dump(st, open(STATE, "w", encoding="utf-8"), ensure_ascii=False)
     stamp = datetime.now(ZoneInfo("Europe/Athens")).strftime("%d/%m/%Y %H:%M")
     html = TEMPLATE.replace("__DATA__", json.dumps(out, ensure_ascii=False)).replace("__STAMP__", stamp)
     open(OUT, "w", encoding="utf-8").write(html)
     from collections import Counter
     win = [o for o in out if 60 <= o["days"] <= 183]
     print(f"Wrote {OUT}: {len(out)} contracts · window 2–6m {len(win)} "
-          f"{dict(Counter(o['cat'] for o in win))}")
+          f"{dict(Counter(o['cat'] for o in win))} · changes (7d): {sum(1 for o in out if o.get('chg'))}"
+          f"{' (first run: baseline saved)' if first_run else ''}")
 
 
 TEMPLATE = r"""<!doctype html>
@@ -212,6 +234,8 @@ input{min-width:220px}
 .links{margin-top:8px;font-size:12px}.links a{color:var(--link);text-decoration:none;margin-right:14px}
 .empty{padding:30px;text-align:center;color:var(--muted)}
 .stamp{font-size:11px;color:var(--muted);margin-left:auto}
+.chg{display:inline-block;font-size:11px;font-weight:700;background:#123049;color:#7cc4ff;border-radius:5px;padding:2px 7px;margin-right:8px}
+.row.changed{box-shadow:inset 3px 0 0 #5db0ff}
 </style></head><body>
 <h1>EXPIRY RADAR</h1>
 <div class="sub">Συμβάσεις που λήγουν · τι λέει η ίδια η σύμβαση · ποιος την έχει και πόσα χρόνια · τι βρέθηκε στο ΚΗΜΔΗΣ/Διαύγεια</div>
@@ -221,6 +245,7 @@ input{min-width:220px}
     <button data-w="6-12">6–12 μήνες</button>
     <button data-w="0-2">&lt; 2 μήνες</button>
     <button data-w="past">Έληξαν</button>
+    <button data-w="chg">🔔 Αλλαγές 7 ημ.<b id="n-chg"></b></button>
   </div>
   <div class="seg" id="cat">
     <button data-c="all" aria-pressed="true">Όλες</button>
@@ -238,7 +263,7 @@ const D=__DATA__;
 let W='2-6',C='all';
 const fmtD=s=>s?s.slice(8,10)+'/'+s.slice(5,7)+'/'+s.slice(0,4):'—';
 const money=v=>v==null?'':Number(v).toLocaleString('el-GR',{maximumFractionDigits:0})+' €';
-const inWin=o=>W==='2-6'?(o.days>=60&&o.days<=183):W==='6-12'?(o.days>183&&o.days<=366):W==='0-2'?(o.days>=0&&o.days<60):(o.days<0);
+const inWin=o=>W==='chg'?!!o.chg:W==='2-6'?(o.days>=60&&o.days<=183):W==='6-12'?(o.days>183&&o.days<=366):W==='0-2'?(o.days>=0&&o.days<60):(o.days<0);
 const svcs=[...new Set(D.flatMap(o=>o.cats||[]))].sort();
 const sel=document.getElementById('svc'); svcs.forEach(s=>{const o=document.createElement('option');o.value=s;o.textContent=s;sel.appendChild(o);});
 const LBL={free:'🟢 Καμία ένδειξη συνέχισης',call:'🟡 Θέλει τηλέφωνο πριν τη μελέτη',closed:'⚪ Κλειστή'};
@@ -248,7 +273,8 @@ function render(){
   const q=document.getElementById('q').value.trim().toLowerCase(), sv=sel.value;
   const base=D.filter(o=>inWin(o)&&(!sv||(o.cats||[]).includes(sv))&&(!q||(o.org+' '+(o.holder||'')).toLowerCase().includes(q)));
   ['free','call','closed'].forEach(c=>document.getElementById('n-'+c).textContent=base.filter(o=>o.cat===c).length);
-  const rows=base.filter(o=>C==='all'||o.cat===C).sort((a,b)=>a.days-b.days);
+  document.getElementById('n-chg').textContent=D.filter(o=>o.chg).length;
+  const rows=base.filter(o=>C==='all'||o.cat===C).sort((a,b)=>W==='chg'?(b.chg||'').localeCompare(a.chg||'')||a.days-b.days:a.days-b.days);
   const L=document.getElementById('list'); L.innerHTML='';
   if(!rows.length){L.innerHTML='<div class="empty">Καμία σύμβαση με αυτά τα φίλτρα.</div>';return;}
   rows.forEach(o=>{
@@ -256,8 +282,10 @@ function render(){
     if(h){ st='<span class="streak'+(h.years>=4?' long':'')+'">'+(h.n>1?h.n+' συνεχόμενες συμβάσεις · ~'+h.years+(h.years===1?' χρόνος':' χρόνια')+' (από '+h.from+')':'1η σύμβαση με αυτόν τον ανάδοχο')+'</span>';
       if(h.chain.length>1) ch='<div class="chain">Ιστορικό: '+h.chain.map(c=>'<span class="'+(c.same?'x':'')+'">'+c.y+' '+c.h.slice(0,34)+'</span>').join(' → ')+'</div>'; }
     const ev=Object.values(o.cl_ev||{})[0];
-    const r=document.createElement('div'); r.className='row';
-    r.innerHTML='<div class="top"><div><span class="org">'+o.org+'</span><span class="svc">'+(o.cats||[]).join(', ')+'</span></div>'+
+    const CL={free:'🟢',call:'🟡',closed:'⚪'};
+    const chg=o.chg?'<span class="chg">'+(o.new?'ΝΕΑ ΣΤΗ ΛΙΣΤΑ':'ΑΛΛΑΓΗ '+CL[o.prev]+' → '+CL[o.cat])+' · '+fmtD(o.chg)+'</span>':'';
+    const r=document.createElement('div'); r.className='row'+(o.chg?' changed':'');
+    r.innerHTML='<div class="top"><div>'+chg+'<span class="org">'+o.org+'</span><span class="svc">'+(o.cats||[]).join(', ')+'</span></div>'+
       '<div class="end">'+when(o)+'<span class="amt">'+money(o.amount)+'</span></div></div>'+
       '<div class="subj">'+o.s+'</div>'+
       '<div class="hold">Ανάδοχος: <b>'+(o.holder||'—')+'</b>'+st+'</div>'+ch+

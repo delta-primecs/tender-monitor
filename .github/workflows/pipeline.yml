@@ -122,10 +122,20 @@ jobs:
         timeout-minutes: 70
         run: python verify_leads.py
 
+      - name: 6b · Contract texts for the expiry window (missing ones, soonest first)
+        continue-on-error: true
+        timeout-minutes: 18
+        run: python backfill_contract_text.py --pipeline 60
+
       - name: 6 · Expiry radar (+ renewal status; replaced What changed)
         continue-on-error: true
         timeout-minutes: 50
         run: python build_expiry.py
+
+      - name: 6c · Expiry v2 (preview — clause reading, streak, daily changes)
+        continue-on-error: true
+        timeout-minutes: 15
+        run: python build_expiry2.py docs/expiry2.html
 
       - name: 7 · Open tenders (dashboard)
         continue-on-error: true

@@ -49,7 +49,47 @@ def commit_progress(n_done):
     print("    [commit failed this round — will retry next batch]")
 
 
+def pipeline_pass(max_new=50):
+    """Pipeline step (21/12/2026): read the missing contract texts of the
+    Expiry window, soonest-ending first, at most `max_new` per run, no git
+    (the pipeline publishes). Retries earlier failures on every run, so the
+    gap closes by itself within days and new contracts are read the same day."""
+    today = date.today()
+    lo, hi = (today - timedelta(days=30)).isoformat(), (today + timedelta(days=366)).isoformat()
+    want = {}
+    with open(STORE, encoding="utf-8") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            r = json.loads(line)
+            a, e = r.get("adam"), (r.get("end") or "")[:10]
+            if a and e and lo <= e <= hi and not r.get("superseded_by") \
+                    and not os.path.exists(f"docs/contracts/{a}.html"):
+                want[a] = e
+    todo = sorted(want, key=want.get)
+    print(f"Contract text: {len(todo)} missing in the window ({lo} → {hi}); reading up to {max_new}")
+    ok = failed = 0
+    t0 = time.time()
+    for a in todo[:max_new]:
+        if time.time() - t0 > 14 * 60:
+            print("  time budget reached — rest next run")
+            break
+        try:
+            if generate_for_adam(a, skip_if_exists=True):
+                ok += 1
+            else:
+                failed += 1
+        except Exception as e:  # noqa: BLE001
+            failed += 1
+            print(f"  {a}: {type(e).__name__}")
+        time.sleep(PAUSE)
+    print(f"Contract text: +{ok} read, {failed} failed, {max(0, len(todo) - ok)} still missing")
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--pipeline":
+        pipeline_pass(int(sys.argv[2]) if len(sys.argv) > 2 else 50)
+        return
     days_back = int(sys.argv[1]) if len(sys.argv) > 1 else 90
     if not os.path.exists(STORE):
         print(f"ERROR: {STORE} not found.")
