@@ -155,6 +155,42 @@ def categorize(it):
     return "free", ok
 
 
+def _js_block(src, start, end_marker=None):
+    """Cut a JS function/const from the old template by brace matching."""
+    i = src.index(start)
+    if end_marker:
+        return src[i: src.index(end_marker, i) + len(end_marker)]
+    j = src.index("{", i)
+    depth = 0
+    for k in range(j, len(src)):
+        if src[k] == "{":
+            depth += 1
+        elif src[k] == "}":
+            depth -= 1
+            if depth == 0:
+                return src[i: k + 1]
+    raise ValueError(start)
+
+
+def ported_js():
+    """The live check, the study requests and the matcher, taken verbatim from
+    build_expiry.TEMPLATE so both pages behave identically."""
+    T = be.TEMPLATE
+    parts = [
+        _js_block(T, "const fold=", "const STOP=new Set(MATCH.stop);"),
+        _js_block(T, "const toks="," return i/(x.size+y.size-i)>=0.6; }"),
+        _js_block(T, "function servicesOf(title)"),
+        _js_block(T, "function nisT(o)", "lo:new Date(Date.now()-180*DAY).toLocaleDateString('sv-SE',{timeZone:'Europe/Athens'})}; }"),
+        _js_block(T, "async function liveCheck(btn, tt)"),
+        _js_block(T, "const KL=", "auction:'απόφαση ανάθεσης'};"),
+        _js_block(T, "const money=", "+' €';"),
+        _js_block(T, "async function prepareStudy(btn)"),
+        _js_block(T, "async function prepareNis2(btn)"),
+        _js_block(T, "function openStudy(text, warn)"),
+    ]
+    return "\n".join(parts)
+
+
 def build():
     items = be.collect(with_verify=True)
     hist = histories()
@@ -168,7 +204,9 @@ def build():
         it["days"] = (date.fromisoformat(it["end"]) - today).days
         it["tx"] = os.path.exists(os.path.join("docs", "contracts", it["adam"] + ".html"))
         out.append({k: it.get(k) for k in ("adam", "org", "region", "s", "end", "days", "amount", "holder",
-                                            "cats", "cat", "why", "clause", "cl_ev", "hist", "tx")})
+                                            "cats", "cat", "why", "clause", "cl_ev", "hist", "tx",
+                                            # live check + «Ετοίμασε μελέτη» / «Μελέτη NIS2»
+                                            "k", "lo", "signed", "hv", "ih", "study", "nis2")})
     # ── daily changes: compare with the previous run's categories ──
     first_run = not os.path.exists(STATE)
     st = {} if first_run else json.load(open(STATE, encoding="utf-8"))
@@ -189,7 +227,12 @@ def build():
     os.makedirs("data", exist_ok=True)
     json.dump(st, open(STATE, "w", encoding="utf-8"), ensure_ascii=False)
     stamp = datetime.now(ZoneInfo("Europe/Athens")).strftime("%d/%m/%Y %H:%M")
-    html = TEMPLATE.replace("__DATA__", json.dumps(out, ensure_ascii=False)).replace("__STAMP__", stamp)
+    free, _ = be.nis2_free()
+    html = (TEMPLATE.replace("__DATA__", json.dumps(out, ensure_ascii=False))
+            .replace("__MATCH__", json.dumps(be.match_spec(), ensure_ascii=False))
+            .replace("__NIS2FREE__", json.dumps(free, ensure_ascii=False))
+            .replace("__PORTED__", ported_js())
+            .replace("__STAMP__", stamp))
     open(OUT, "w", encoding="utf-8").write(html)
     from collections import Counter
     win = [o for o in out if 60 <= o["days"] <= 183]
@@ -236,7 +279,24 @@ input{min-width:220px}
 .stamp{font-size:11px;color:var(--muted);margin-left:auto}
 .chg{display:inline-block;font-size:11px;font-weight:700;background:#123049;color:#7cc4ff;border-radius:5px;padding:2px 7px;margin-right:8px}
 .row.changed{box-shadow:inset 3px 0 0 #5db0ff}
+.btn{font:inherit;font-size:12px;font-weight:600;color:var(--link);background:transparent;border:1px solid var(--hair2);border-radius:6px;padding:4px 10px;cursor:pointer;margin-right:8px}
+.btn.pri{color:#0a0e14;background:#5db0ff;border:0;font-weight:700}.btn:disabled{opacity:.6;cursor:wait}
+.liveres{margin-top:8px;font-size:12.5px;border-left:2px solid var(--hair2);padding:2px 0 2px 10px}
+.liveres.ok{border-color:#3ddc84}.liveres.warn{border-color:#e8a13a}.liveres.err{border-color:#ff5d52}
+.liveres div{margin:2px 0}.liveres .go{color:var(--link);cursor:pointer;font-weight:600;margin-left:6px}
+#studymodal{position:fixed;inset:0;background:rgba(0,0,0,.6);display:none;align-items:center;justify-content:center;z-index:50}
+#studymodal .box{background:var(--panel);border:1px solid var(--hair2);border-radius:10px;width:min(820px,92vw);max-height:86vh;display:flex;flex-direction:column;padding:16px;gap:10px}
+#studymodal textarea{flex:1;min-height:340px;background:#0a0e14;color:var(--text);border:1px solid var(--hair2);border-radius:6px;padding:10px;font:12.5px/1.5 var(--mono)}
+#studymodal .acts{display:flex;gap:8px;justify-content:flex-end;align-items:center}
+#studymodal .acts span{margin-right:auto;color:var(--muted);font-size:12px}
+#studymodal button{font:inherit;font-size:12.5px;padding:6px 12px;border-radius:6px;border:1px solid var(--hair2);background:transparent;color:var(--text);cursor:pointer}
+#studymodal button.pri{background:#3ddc84;color:#0a0e14;border:0;font-weight:700}
+.nisinfo{font-size:12.5px;color:var(--muted);padding:12px 16px;background:var(--panel)}
 </style></head><body>
+<link rel="stylesheet" href="godel.css">
+<div id="nav"></div>
+<script src="nav.js"></script>
+<div style="padding:4px 2px 0">
 <h1>EXPIRY RADAR</h1>
 <div class="sub">Συμβάσεις που λήγουν · τι λέει η ίδια η σύμβαση · ποιος την έχει και πόσα χρόνια · τι βρέθηκε στο ΚΗΜΔΗΣ/Διαύγεια</div>
 <div class="bar">
@@ -246,6 +306,7 @@ input{min-width:220px}
     <button data-w="0-2">&lt; 2 μήνες</button>
     <button data-w="past">Έληξαν</button>
     <button data-w="chg">🔔 Αλλαγές 7 ημ.<b id="n-chg"></b></button>
+    <button data-w="nis">NIS2 · Δήμοι χωρίς σύμβαση<b id="n-nis"></b></button>
   </div>
   <div class="seg" id="cat">
     <button data-c="all" aria-pressed="true">Όλες</button>
@@ -258,18 +319,45 @@ input{min-width:220px}
   <span class="stamp">Ενημέρωση __STAMP__</span>
 </div>
 <div class="list" id="list"></div>
+</div>
 <script>
 const D=__DATA__;
+const MATCH=__MATCH__;
+const NIS2FREE=__NIS2FREE__;
+const BYK={}; NIS2FREE.forEach(o=>BYK[o.k]=o);
+const NOW=Date.now(),DAY=86400000;
+const TODAY=new Date().toLocaleDateString('sv-SE',{timeZone:'Europe/Athens'});
+const BYADAM={}; D.forEach(t=>BYADAM[t.adam]=t);
+__PORTED__
 let W='2-6',C='all';
 const fmtD=s=>s?s.slice(8,10)+'/'+s.slice(5,7)+'/'+s.slice(0,4):'—';
-const money=v=>v==null?'':Number(v).toLocaleString('el-GR',{maximumFractionDigits:0})+' €';
+const amt0=v=>v==null?'':Number(v).toLocaleString('el-GR',{maximumFractionDigits:0})+' €';
 const inWin=o=>W==='chg'?!!o.chg:W==='2-6'?(o.days>=60&&o.days<=183):W==='6-12'?(o.days>183&&o.days<=366):W==='0-2'?(o.days>=0&&o.days<60):(o.days<0);
 const svcs=[...new Set(D.flatMap(o=>o.cats||[]))].sort();
 const sel=document.getElementById('svc'); svcs.forEach(s=>{const o=document.createElement('option');o.value=s;o.textContent=s;sel.appendChild(o);});
 const LBL={free:'🟢 Καμία ένδειξη συνέχισης',call:'🟡 Θέλει τηλέφωνο πριν τη μελέτη',closed:'⚪ Κλειστή'};
 function when(o){ if(o.days<0) return 'έληξε '+fmtD(o.end)+' <small>(πριν '+Math.round(-o.days/30)+' μ.)</small>';
   return 'λήγει '+fmtD(o.end)+' <small>(σε '+(o.days<60?o.days+' ημ.':Math.round(o.days/30)+' μ.')+')</small>'; }
+function renderNis(){
+  const L=document.getElementById('list'); const q=document.getElementById('q').value.trim().toLowerCase();
+  const rows=NIS2FREE.filter(o=>!q||o.org.toLowerCase().includes(q));
+  L.innerHTML='<div class="nisinfo"><b>'+NIS2FREE.length+'</b> Δήμοι χωρίς καμία σύμβαση κυβερνοασφάλειας ή NIS2 στο ΚΗΜΔΗΣ από 1/1/2025. '+
+    'Πριν τη μελέτη τρέχει ζωντανός έλεγχος ΚΗΜΔΗΣ και Διαύγειας. Ποσό: έως 10.000 κατ. → 14.000 €, έως 25.000 → 20.000 €, πάνω → 28.890 € (χωρίς ΦΠΑ).</div>';
+  rows.forEach(o=>{
+    const r=document.createElement('div'); r.className='row';
+    r.innerHTML='<div class="top"><div><span class="org">'+o.org+'</span><span class="svc">'+(o.region||'')+' · πληθυσμός '+Number(o.pop).toLocaleString('el-GR')+'</span></div>'+
+      '<div class="end"><span class="amt">'+amt0(o.net)+'</span></div></div>'+
+      (o.old?'<div class="chain">Παλαιότερη σύμβαση κυβερνοασφάλειας: '+(o.old[0]?fmtD(o.old[0]):'—')+' · '+(o.old[2]||'—')+' · '+o.old[1]+'</div>':'')+
+      (o.pop>100000?'<div class="cat call">Μεγάλος Δήμος — πιθανότατα με διαγωνισμό ή μέσω δικής του εταιρείας</div>':'')+
+      '<div class="liveslot"></div><div class="links"><button class="btn" data-nlive="'+o.k+'">Έλεγχος τώρα</button><button class="btn pri" data-nisk="'+o.k+'">📄 Μελέτη NIS2</button>'+
+      '<span style="color:var(--muted)">κωδ. '+o.k+'</span></div>';
+    L.appendChild(r);
+  });
+}
 function render(){
+  document.getElementById('n-nis').textContent=NIS2FREE.length;
+  if(W==='nis'){ document.getElementById('cat').style.display='none'; renderNis(); return; }
+  document.getElementById('cat').style.display='';
   const q=document.getElementById('q').value.trim().toLowerCase(), sv=sel.value;
   const base=D.filter(o=>inWin(o)&&(!sv||(o.cats||[]).includes(sv))&&(!q||(o.org+' '+(o.holder||'')).toLowerCase().includes(q)));
   ['free','call','closed'].forEach(c=>document.getElementById('n-'+c).textContent=base.filter(o=>o.cat===c).length);
@@ -286,19 +374,33 @@ function render(){
     const chg=o.chg?'<span class="chg">'+(o.new?'ΝΕΑ ΣΤΗ ΛΙΣΤΑ':'ΑΛΛΑΓΗ '+CL[o.prev]+' → '+CL[o.cat])+' · '+fmtD(o.chg)+'</span>':'';
     const r=document.createElement('div'); r.className='row'+(o.chg?' changed':'');
     r.innerHTML='<div class="top"><div>'+chg+'<span class="org">'+o.org+'</span><span class="svc">'+(o.cats||[]).join(', ')+'</span></div>'+
-      '<div class="end">'+when(o)+'<span class="amt">'+money(o.amount)+'</span></div></div>'+
+      '<div class="end">'+when(o)+'<span class="amt">'+amt0(o.amount)+'</span></div></div>'+
       '<div class="subj">'+o.s+'</div>'+
       '<div class="hold">Ανάδοχος: <b>'+(o.holder||'—')+'</b>'+st+'</div>'+ch+
       '<div class="cat '+o.cat+'"><b>'+LBL[o.cat]+'</b><ul>'+o.why.map(w=>'<li>'+w+'</li>').join('')+'</ul>'+
       (ev&&o.cat!=='closed'?'<div class="ev">Από τη σύμβαση: «…'+ev+'…»</div>':'')+'</div>'+
-      '<div class="links"><a target="_blank" href="https://cerpp.eprocurement.gov.gr/khmdhs-opendata/contract/attachment/'+o.adam+'">Σύμβαση (ΚΗΜΔΗΣ) ↗</a>'+
+      '<div class="liveslot"></div>'+
+      '<div class="links">'+(o.cat!=='closed'&&o.k?'<button class="btn" data-live="'+o.adam+'">Έλεγχος τώρα</button>':'')+
+      (o.study&&o.cat!=='closed'?'<button class="btn pri" data-study="'+o.adam+'">📄 Ετοίμασε μελέτη</button>':'')+
+      (o.nis2&&o.cat!=='closed'?'<button class="btn pri" data-nis="'+o.adam+'">📄 Μελέτη NIS2</button>':'')+
+      '<a target="_blank" href="https://cerpp.eprocurement.gov.gr/khmdhs-opendata/contract/attachment/'+o.adam+'">Σύμβαση (ΚΗΜΔΗΣ) ↗</a>'+
       (o.tx?'<a target="_blank" href="contracts/'+o.adam+'.html">Κείμενο ↗</a>':'')+'<span style="color:var(--muted)">ΑΔΑΜ '+o.adam+'</span></div>';
     L.appendChild(r);
   });
 }
 function seg(id,fn){document.querySelectorAll('#'+id+' button').forEach(b=>b.onclick=()=>{fn(b);document.querySelectorAll('#'+id+' button').forEach(x=>x.setAttribute('aria-pressed',x===b));render();});}
 seg('win',b=>W=b.dataset.w); seg('cat',b=>C=b.dataset.c);
-sel.onchange=render; document.getElementById('q').oninput=render; render();
+sel.onchange=render; document.getElementById('q').oninput=render;
+document.getElementById('list').addEventListener('click',e=>{
+  const lb=e.target.closest('[data-live]'); if(lb){ liveCheck(lb); return; }
+  const nl=e.target.closest('[data-nlive]'); if(nl){ liveCheck(nl, nisT(BYK[nl.dataset.nlive])); return; }
+  const nb=e.target.closest('[data-nis],[data-nisk]'); if(nb){ prepareNis2(nb); return; }
+  const sb=e.target.closest('[data-study]'); if(sb){ prepareStudy(sb); return; }
+  const g=e.target.closest('.go'); if(!g) return;
+  window.open(g.dataset.ada?'https://diavgeia.gov.gr/doc/'+g.dataset.ada:'https://cerpp.eprocurement.gov.gr/khmdhs-opendata/contract/attachment/'+g.dataset.adam,'_blank','noopener');
+});
+const q0=new URLSearchParams(location.search).get('q'); if(q0){ document.getElementById('q').value=q0; }
+render();
 </script></body></html>"""
 
 if __name__ == "__main__":

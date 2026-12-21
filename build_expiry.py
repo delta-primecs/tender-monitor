@@ -19,7 +19,7 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 STORE = "data/contracts.jsonl"
-OUT = "docs/expiry.html"
+OUT = os.environ.get("EXPIRY_OUT", "docs/expiry_old.html")   # 21/12/2026: v2 (build_expiry2.py) is docs/expiry.html
 FORWARD_LIMIT_DAYS = 760   # ~25 months of future expiries
 
 SERVICE_ORDER = [

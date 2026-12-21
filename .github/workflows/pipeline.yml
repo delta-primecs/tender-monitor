@@ -132,10 +132,10 @@ jobs:
         timeout-minutes: 50
         run: python build_expiry.py
 
-      - name: 6c · Expiry v2 (preview — clause reading, streak, daily changes)
+      - name: 6c · Expiry (v2 — clause reading, streak, daily changes; the old page is expiry_old.html)
         continue-on-error: true
         timeout-minutes: 15
-        run: python build_expiry2.py docs/expiry2.html
+        run: python build_expiry2.py docs/expiry.html
 
       - name: 7 · Open tenders (dashboard)
         continue-on-error: true

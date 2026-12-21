@@ -22,7 +22,9 @@ jobs:
         run: pip install requests
 
       - name: Build the expiry radar
-        run: python build_expiry.py
+        run: |
+          python build_expiry.py
+          python build_expiry2.py docs/expiry.html
 
       - name: Publish the page
         run: |
@@ -34,7 +36,7 @@ jobs:
             exit 1
           fi
 
-          git add docs/expiry.html
+          git add docs/expiry.html docs/expiry_old.html data/expiry2_state.json
           if git diff --staged --quiet; then
             echo "Page unchanged — nothing to commit."
             exit 0
