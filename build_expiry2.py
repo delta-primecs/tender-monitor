@@ -1,0 +1,277 @@
+"""
+Expiry v2 (21/12/2026) — one list, facts with evidence, three categories.
+
+Default view: contracts that end in 2–6 months (the window where a Δήμος has
+not moved yet and a study from us can still set the budget line). For each:
+  • φορέας, υπηρεσία, λήξη, ποσό, ανάδοχος
+  • ιστορικό: ποιος την είχε κάθε φορά + πόσα χρόνια συνεχόμενα ο ίδιος
+  • τι λέει η ίδια η σύμβαση για προαίρεση / παράταση (tools/clause_reader.py)
+  • κατηγορία, πάντα με την αιτία:
+      🟢 Καμία ένδειξη συνέχισης — ΚΗΜΔΗΣ/Διαύγεια ελέγχθηκαν, τίποτα νέο,
+         η σύμβαση δεν προβλέπει προαίρεση/παράταση
+      🟡 Θέλει τηλέφωνο — κάτι δεν ξεκαθαρίζει (γράφεται τι)
+      ⚪ Κλειστή — ανανεώθηκε ή ο φορέας κινήθηκε (με το έγγραφο)
+Nothing is hidden; nothing is called «σίγουρο».
+
+Reuses build_expiry.collect() (renewal + verification) unchanged.
+    python build_expiry2.py [out.html]
+"""
+import json
+import os
+import re
+import sys
+from collections import defaultdict
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools"))
+import build_expiry as be  # noqa: E402
+from clause_reader import contract_text, read_clauses  # noqa: E402
+
+OUT = sys.argv[1] if len(sys.argv) > 1 else "docs/expiry2.html"
+ONE_OFF = {"Επιχειρηματική / οικονομική συμβουλευτική", "Χαρτογράφηση / Οργάνωση", "Διαχείριση κινδύνων"}
+
+
+_LEGAL = re.compile(r"\b(?:ΜΟΝΟΠΡΟΣΩΠΗ|ΑΝΩΝΥΜΗ|ΕΤΑΙΡΕΙΑ|ΕΤΑΙΡΙΑ|ΙΔΙΩΤΙΚΗ|ΚΕΦΑΛΑΙΟΥΧΙΚΗ|ΑΕ|Α\.Ε\.?|ΕΠΕ|ΙΚΕ|Ι\.Κ\.Ε\.?|ΟΕ|ΕΕ|Ο\.Ε\.?|Ε\.Ε\.?|ΚΑΙ ΣΙΑ|& ΣΙΑ)\b")
+
+
+def _who(r):
+    vat = (r.get("holder_vat") or "").split(" / ")[0].strip()
+    name = _LEGAL.sub(" ", (r.get("holder") or "").upper())
+    name = re.sub(r"[^Α-ΩA-Z0-9]", "", name)[:14]
+    return vat, name
+
+
+def same_holder(a, b):
+    """Same contractor: same ΑΦΜ when both have one, else same name stem."""
+    va, na = _who(a)
+    vb, nb = _who(b)
+    if va and vb:
+        return va == vb
+    return bool(na) and na == nb
+
+
+def histories():
+    """(orgkey, service) → contracts sorted by signing date."""
+    g = defaultdict(list)
+    with open(be.STORE, encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                r = json.loads(line)
+                if be._ok(r) and r.get("signed"):
+                    g[(str(r.get("orgkey") or ""), r.get("service"))].append(r)
+    for v in g.values():
+        v.sort(key=lambda r: r.get("signed") or "")
+    return g
+
+
+def _end_of(r):
+    e = (r.get("end") or "")[:10]
+    if e:
+        return date.fromisoformat(e)
+    s = date.fromisoformat(r["signed"][:10])
+    return s.replace(year=s.year + 1) if not (s.month == 2 and s.day == 29) else s.replace(year=s.year + 1, day=28)
+
+
+def streak(hist, adam):
+    """How long the CURRENT contractor has held this service at this buyer,
+    without gaps: the chain breaks at another contractor OR at a gap of more
+    than a year between one contract's end and the next one's signing."""
+    idx = next((i for i, r in enumerate(hist) if r["adam"] == adam), None)
+    if idx is None:
+        return None
+    cur = hist[idx]
+    first, nxt = hist[idx], hist[idx]
+    n = 1
+    for r in reversed(hist[:idx]):
+        if not same_holder(r, cur):
+            break
+        if (date.fromisoformat(nxt["signed"][:10]) - _end_of(r)).days > 365:
+            break
+        if r["signed"][:10] < first["signed"][:10]:
+            first = r
+            n += 1
+        nxt = r
+    span = (_end_of(hist[idx]) - date.fromisoformat(first["signed"][:10])).days
+    years = max(1, round(span / 365))
+    chain = []
+    for r in hist[max(0, idx - 5): idx + 1]:
+        chain.append({"y": (r.get("signed") or "")[:4], "h": r.get("holder") or "—",
+                      "a": r["adam"], "same": same_holder(r, cur)})
+    return {"years": years, "n": n, "from": int(first["signed"][:4]), "chain": chain}
+
+
+def clause(adam):
+    p = os.path.join("docs", "contracts", adam + ".html")
+    if not os.path.exists(p):
+        return "notext", {}
+    v, f = read_clauses(contract_text(p))
+    return v, {k: s[:260] for k, s in ((k, x[0]) for k, x in f.items()) if k != "time50"}
+
+
+def categorize(it):
+    """→ (cat, [reasons]) — every reason is a fact the user can check."""
+    st, vf = it["st"], it.get("vf")
+    if st != "none":
+        nx = it.get("nx") or {}
+        what = {"same": "Ανανεώθηκε με τον ίδιο ανάδοχο", "other": "Ανατέθηκε σε άλλον ανάδοχο",
+                "amend": "Τροποποίηση/παράταση της σύμβασης"}[st]
+        return "closed", [f"{what}: ΑΔΑΜ {nx.get('adam')} ({nx.get('holder') or '—'}, υπογραφή {nx.get('signed')})"]
+    if vf == "warn":
+        h = (it.get("vh") or [{}])[0]
+        return "closed", [f"Ο φορέας έχει ήδη κινηθεί: {h.get('src', '').upper()} {h.get('id')} "
+                          f"({h.get('date')}) «{(h.get('title') or '')[:110]}»"]
+    why = []
+    c = it["clause"]
+    if c == "option":
+        why.append("Η σύμβαση έχει δικαίωμα προαίρεσης")
+    elif c == "extend":
+        why.append("Η σύμβαση προβλέπει παράταση με συμφωνία/απόφαση")
+    elif c == "exhaust":
+        why.append("Διάρκεια «μέχρι εξάντλησης του ποσού» — η λήξη μπορεί να μετακινηθεί")
+    elif c == "extended":
+        why.append("Έχει ήδη δοθεί παράταση")
+    elif c == "notext":
+        why.append("Δεν έχουμε ακόμα το κείμενο της σύμβασης για να ελέγξουμε προαίρεση/παράταση")
+    m = {"pay": "Ο φορέας πληρώνει τον ίδιο ανάδοχο και μετά τη λήξη",
+         "vat": "Ο ίδιος ανάδοχος έχει νεότερη σύμβαση με τον φορέα (άλλος τίτλος)",
+         "title": "Ο τίτλος της σύμβασης δεν επιβεβαιώνει την υπηρεσία",
+         "dates": "Οι ημερομηνίες της σύμβασης δεν είναι αξιόπιστες",
+         "recent": "Έληξε πρόσφατα — οι πληρωμές μπορεί να μην έχουν φανεί ακόμα",
+         "novat": "Χωρίς ΑΦΜ αναδόχου — δεν ελέγχονται πληρωμές",
+         "pending": "Ο έλεγχος ΚΗΜΔΗΣ/Διαύγειας δεν έχει ολοκληρωθεί για αυτόν τον φορέα"}
+    if vf in m:
+        why.append(m[vf])
+    svc = it["cats"][0] if it["cats"] else ""
+    if svc in ONE_OFF and be._prior.get((it["k"], svc), 0) < 2:
+        why.append("Εφάπαξ έργο — ο φορέας δεν το έχει ξαναγοράσει")
+    if why:
+        return "call", why
+    ok = ["Κανένα νέο αίτημα, πρόσκληση, ανάθεση ή σύμβαση στο ΚΗΜΔΗΣ και καμία πληρωμή/απόφαση στη Διαύγεια"]
+    ok.append("Η σύμβαση γράφει ρητά ότι δεν έχει προαίρεση" if c == "no_option"
+              else "Η σύμβαση δεν αναφέρει προαίρεση ή παράταση")
+    return "free", ok
+
+
+def build():
+    items = be.collect(with_verify=True)
+    hist = histories()
+    today = date.today()
+    out = []
+    for it in items:
+        it["clause"], it["cl_ev"] = clause(it["adam"])
+        it["cat"], it["why"] = categorize(it)
+        svc = it["cats"][0] if it["cats"] else None
+        it["hist"] = streak(hist.get((it["k"] or "", svc), []), it["adam"])
+        it["days"] = (date.fromisoformat(it["end"]) - today).days
+        it["tx"] = os.path.exists(os.path.join("docs", "contracts", it["adam"] + ".html"))
+        out.append({k: it.get(k) for k in ("adam", "org", "region", "s", "end", "days", "amount", "holder",
+                                            "cats", "cat", "why", "clause", "cl_ev", "hist", "tx")})
+    stamp = datetime.now(ZoneInfo("Europe/Athens")).strftime("%d/%m/%Y %H:%M")
+    html = TEMPLATE.replace("__DATA__", json.dumps(out, ensure_ascii=False)).replace("__STAMP__", stamp)
+    open(OUT, "w", encoding="utf-8").write(html)
+    from collections import Counter
+    win = [o for o in out if 60 <= o["days"] <= 183]
+    print(f"Wrote {OUT}: {len(out)} contracts · window 2–6m {len(win)} "
+          f"{dict(Counter(o['cat'] for o in win))}")
+
+
+TEMPLATE = r"""<!doctype html>
+<html lang="el"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Expiry</title>
+<style>
+:root{--page:#0a0e14;--card:#0f141c;--panel:#131a24;--text:#d4dae3;--bright:#f0f4f9;--muted:#6b7a8f;--hair:#1c2530;--hair2:#26313f;
+--g:#3ecf8e;--gbg:#0f2a1f;--y:#f5b942;--ybg:#2e2410;--w:#8b97a8;--wbg:#1a212b;--link:#5db0ff;
+--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+*{box-sizing:border-box}body{margin:0;background:var(--page);color:var(--text);font-family:var(--mono);padding:14px 14px 40px;line-height:1.45}
+h1{font-size:15px;letter-spacing:.08em;color:var(--bright);margin:0 0 4px}
+.sub{font-size:12px;color:var(--muted);margin-bottom:14px}
+.bar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+.seg{display:inline-flex;border:1px solid var(--hair2);border-radius:9px;overflow:hidden}
+.seg button{font:inherit;font-size:12.5px;color:var(--muted);background:var(--card);border:0;border-left:1px solid var(--hair2);padding:8px 12px;cursor:pointer}
+.seg button:first-child{border-left:0}.seg button[aria-pressed=true]{color:var(--bright);background:var(--panel)}
+.seg button b{color:var(--bright);margin-left:4px}
+select,input{font:inherit;font-size:12.5px;background:var(--card);color:var(--text);border:1px solid var(--hair2);border-radius:9px;padding:8px 10px}
+input{min-width:220px}
+.list{border:1px solid var(--hair);border-radius:10px;overflow:hidden}
+.row{padding:14px 16px;border-top:1px solid var(--hair);background:var(--card)}.row:first-child{border-top:0}
+.top{display:flex;justify-content:space-between;gap:12px;align-items:baseline;flex-wrap:wrap}
+.org{font-size:15px;color:var(--bright);font-weight:600}
+.svc{font-size:12px;color:var(--muted);margin-left:8px}
+.end{font-size:13px;color:var(--bright);white-space:nowrap}.end small{color:var(--muted)}
+.subj{font-size:13px;color:var(--text);margin-top:3px}
+.hold{font-size:13px;margin-top:6px}.hold b{color:var(--link);font-weight:500}
+.amt{color:#ffcf6e;margin-left:8px}
+.streak{display:inline-block;margin-left:8px;font-size:12px;padding:1px 7px;border-radius:5px;background:var(--panel);color:var(--text)}
+.streak.long{background:#3a1d1d;color:#ff9b9b}
+.chain{font-size:11.5px;color:var(--muted);margin-top:4px}.chain .x{color:var(--text)}
+.cat{margin-top:8px;font-size:12.5px;border-radius:7px;padding:7px 10px}
+.cat.free{background:var(--gbg);color:var(--g)}.cat.call{background:var(--ybg);color:var(--y)}.cat.closed{background:var(--wbg);color:var(--w)}
+.cat ul{margin:3px 0 0 18px;padding:0;color:var(--text)}
+.ev{font-size:11.5px;color:var(--muted);margin-top:4px;font-style:italic}
+.links{margin-top:8px;font-size:12px}.links a{color:var(--link);text-decoration:none;margin-right:14px}
+.empty{padding:30px;text-align:center;color:var(--muted)}
+.stamp{font-size:11px;color:var(--muted);margin-left:auto}
+</style></head><body>
+<h1>EXPIRY RADAR</h1>
+<div class="sub">Συμβάσεις που λήγουν · τι λέει η ίδια η σύμβαση · ποιος την έχει και πόσα χρόνια · τι βρέθηκε στο ΚΗΜΔΗΣ/Διαύγεια</div>
+<div class="bar">
+  <div class="seg" id="win">
+    <button data-w="2-6" aria-pressed="true">Λήγουν σε 2–6 μήνες</button>
+    <button data-w="6-12">6–12 μήνες</button>
+    <button data-w="0-2">&lt; 2 μήνες</button>
+    <button data-w="past">Έληξαν</button>
+  </div>
+  <div class="seg" id="cat">
+    <button data-c="all" aria-pressed="true">Όλες</button>
+    <button data-c="free">🟢 Καμία ένδειξη<b id="n-free"></b></button>
+    <button data-c="call">🟡 Θέλει τηλέφωνο<b id="n-call"></b></button>
+    <button data-c="closed">⚪ Κλειστές<b id="n-closed"></b></button>
+  </div>
+  <select id="svc"><option value="">Όλες οι υπηρεσίες</option></select>
+  <input id="q" type="search" placeholder="Φορέας ή ανάδοχος…">
+  <span class="stamp">Ενημέρωση __STAMP__</span>
+</div>
+<div class="list" id="list"></div>
+<script>
+const D=__DATA__;
+let W='2-6',C='all';
+const fmtD=s=>s?s.slice(8,10)+'/'+s.slice(5,7)+'/'+s.slice(0,4):'—';
+const money=v=>v==null?'':Number(v).toLocaleString('el-GR',{maximumFractionDigits:0})+' €';
+const inWin=o=>W==='2-6'?(o.days>=60&&o.days<=183):W==='6-12'?(o.days>183&&o.days<=366):W==='0-2'?(o.days>=0&&o.days<60):(o.days<0);
+const svcs=[...new Set(D.flatMap(o=>o.cats||[]))].sort();
+const sel=document.getElementById('svc'); svcs.forEach(s=>{const o=document.createElement('option');o.value=s;o.textContent=s;sel.appendChild(o);});
+const LBL={free:'🟢 Καμία ένδειξη συνέχισης',call:'🟡 Θέλει τηλέφωνο πριν τη μελέτη',closed:'⚪ Κλειστή'};
+function when(o){ if(o.days<0) return 'έληξε '+fmtD(o.end)+' <small>(πριν '+Math.round(-o.days/30)+' μ.)</small>';
+  return 'λήγει '+fmtD(o.end)+' <small>(σε '+(o.days<60?o.days+' ημ.':Math.round(o.days/30)+' μ.')+')</small>'; }
+function render(){
+  const q=document.getElementById('q').value.trim().toLowerCase(), sv=sel.value;
+  const base=D.filter(o=>inWin(o)&&(!sv||(o.cats||[]).includes(sv))&&(!q||(o.org+' '+(o.holder||'')).toLowerCase().includes(q)));
+  ['free','call','closed'].forEach(c=>document.getElementById('n-'+c).textContent=base.filter(o=>o.cat===c).length);
+  const rows=base.filter(o=>C==='all'||o.cat===C).sort((a,b)=>a.days-b.days);
+  const L=document.getElementById('list'); L.innerHTML='';
+  if(!rows.length){L.innerHTML='<div class="empty">Καμία σύμβαση με αυτά τα φίλτρα.</div>';return;}
+  rows.forEach(o=>{
+    const h=o.hist; let st='',ch='';
+    if(h){ st='<span class="streak'+(h.years>=4?' long':'')+'">'+(h.n>1?h.n+' συνεχόμενες συμβάσεις · ~'+h.years+(h.years===1?' χρόνος':' χρόνια')+' (από '+h.from+')':'1η σύμβαση με αυτόν τον ανάδοχο')+'</span>';
+      if(h.chain.length>1) ch='<div class="chain">Ιστορικό: '+h.chain.map(c=>'<span class="'+(c.same?'x':'')+'">'+c.y+' '+c.h.slice(0,34)+'</span>').join(' → ')+'</div>'; }
+    const ev=Object.values(o.cl_ev||{})[0];
+    const r=document.createElement('div'); r.className='row';
+    r.innerHTML='<div class="top"><div><span class="org">'+o.org+'</span><span class="svc">'+(o.cats||[]).join(', ')+'</span></div>'+
+      '<div class="end">'+when(o)+'<span class="amt">'+money(o.amount)+'</span></div></div>'+
+      '<div class="subj">'+o.s+'</div>'+
+      '<div class="hold">Ανάδοχος: <b>'+(o.holder||'—')+'</b>'+st+'</div>'+ch+
+      '<div class="cat '+o.cat+'"><b>'+LBL[o.cat]+'</b><ul>'+o.why.map(w=>'<li>'+w+'</li>').join('')+'</ul>'+
+      (ev&&o.cat!=='closed'?'<div class="ev">Από τη σύμβαση: «…'+ev+'…»</div>':'')+'</div>'+
+      '<div class="links"><a target="_blank" href="https://cerpp.eprocurement.gov.gr/khmdhs-opendata/contract/attachment/'+o.adam+'">Σύμβαση (ΚΗΜΔΗΣ) ↗</a>'+
+      (o.tx?'<a target="_blank" href="contracts/'+o.adam+'.html">Κείμενο ↗</a>':'')+'<span style="color:var(--muted)">ΑΔΑΜ '+o.adam+'</span></div>';
+    L.appendChild(r);
+  });
+}
+function seg(id,fn){document.querySelectorAll('#'+id+' button').forEach(b=>b.onclick=()=>{fn(b);document.querySelectorAll('#'+id+' button').forEach(x=>x.setAttribute('aria-pressed',x===b));render();});}
+seg('win',b=>W=b.dataset.w); seg('cat',b=>C=b.dataset.c);
+sel.onchange=render; document.getElementById('q').oninput=render; render();
+</script></body></html>"""
+
+if __name__ == "__main__":
+    build()
