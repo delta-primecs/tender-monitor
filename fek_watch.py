@@ -98,7 +98,7 @@ def contents_titles(txt):
         end = re.search(r"\n\s*\(1\)\s*\n", block)
         block = block[: end.start()] if end else block[:12000]
         block = re.sub(r"[ \t]+", " ", block)
-        parts = re.split(r"\n ?(\d{1,2}) (?=\S)", block)
+        parts = re.split(r"(?:^|\n)\s*(\d{1,2})\s+(?=[^\d\s])", block)
         titles = []
         for j in range(1, len(parts) - 1, 2):
             t = " ".join(parts[j + 1].split())
@@ -111,12 +111,13 @@ def contents_titles(txt):
                 titles.append(t[:500])
         if titles:
             return titles
-    # single-decision issue: «Αριθμ. …» + title, up to «Έχοντας υπόψη» / the issuer
-    body = " ".join(txt[:8000].split())
-    m = re.search(r"Αρ\. Φύλλου \d+\s*(?:ΑΠΟΦΑΣΕΙΣ|ΑΠΟΦΑΣΗ)?\s*(.{20,900}?)\s*(?:Έχοντας υπόψη|ΕΧΟΝΤΑΣ ΥΠΟΨΗ|"
-                  r"Ο ΥΠΟΥΡΓΟΣ|Η ΥΠΟΥΡΓΟΣ|ΟΙ ΥΠΟΥΡΓΟΙ|Ο ΥΦΥΠΟΥΡΓΟΣ|Η ΥΦΥΠΟΥΡΓΟΣ|Ο ΔΙΟΙΚΗΤΗΣ|Ο ΓΕΝΙΚΟΣ|Η ΓΕΝΙΚΗ|"
-                  r"Η ΟΛΟΜΕΛΕΙΑ|ΤΟ ΔΙΟΙΚΗΤΙΚΟ|Η ΕΠΙΤΡΟΠΗ|Ο ΠΡΟΕΔΡΟΣ)", body)
-    t = m.group(1) if m else body[300:900]
+    # single-decision issue: from «Αρ. Φύλλου N» to «Έχοντας υπόψη» (title + issuer)
+    body = " ".join(txt[:12000].split())
+    a = re.search(r"Αρ\. Φύλλου \d+", body)
+    start = a.end() if a else 0
+    e = re.search(r"Έχοντας υπόψη|ΕΧΟΝΤΑΣ ΥΠΟΨΗ|Αφού έλαβ|Λαμβάνοντας υπόψη|Έχοντας υπ['’]όψη", body[start:])
+    t = body[start: start + (e.start() if e else 700)][:900]
+    t = re.sub(r"^\s*(?:ΑΠΟΦΑΣΕΙΣ|ΑΠΟΦΑΣΗ)\s*", "", t)
     return [re.sub(r"(\w)- (\w)", r"\1\2", t)[:600]]
 
 
