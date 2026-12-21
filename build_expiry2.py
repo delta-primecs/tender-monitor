@@ -103,6 +103,42 @@ def streak(hist, adam):
     return {"years": years, "n": n, "from": int(first["signed"][:4]), "chain": chain}
 
 
+def be_fold(t):
+    import unicodedata
+    t = unicodedata.normalize("NFD", t.lower())
+    return "".join(c for c in t if unicodedata.category(c) != "Mn")
+
+
+AUDIT_SVCS = ("Εσωτερικός έλεγχος", "Οικονομικός έλεγχος / Ορκωτοί")
+RULE5 = "ΚΥΑ ΓΓΑΔΔΤ 358/9388/2022 (Β΄ 3093), άρθρο 3 παρ. 1 στοιχ. β΄"
+
+
+def audit_streak(hist_org, cur):
+    """5-year rule (ΚΥΑ 358/9388/2022, art. 3 §1β): an operator that has held
+    «ελεγκτικές υπηρεσίες ή υπηρεσίες εσωτερικού ελέγχου» at the same body
+    for 5 consecutive years is excluded from the next internal-audit award
+    (can return after 2 years). Counts BOTH audit services with the same
+    contractor, consecutively (gap ≤ 1 year), until the current contract's
+    end; another contractor's internal-audit contract in between breaks it.
+    → {"first", "years", "end"} or None."""
+    rs = sorted(hist_org, key=lambda r: r["signed"])
+    idx = next((i for i, r in enumerate(rs) if r["adam"] == cur["adam"]), None)
+    if idx is None:
+        return None
+    first, nxt = cur, cur
+    for r in reversed(rs[:idx]):
+        if not same_holder(r, cur):
+            if r.get("service") == "Εσωτερικός έλεγχος":
+                break
+            continue
+        if (date.fromisoformat(nxt["signed"][:10]) - _end_of(r)).days > 365:
+            break
+        first = nxt = r
+    end = _end_of(cur)
+    yrs = (end - date.fromisoformat(first["signed"][:10])).days / 365.25
+    return {"first": first["signed"][:10], "years": round(yrs, 1), "end": end.isoformat()}
+
+
 def clause(adam):
     p = os.path.join("docs", "contracts", adam + ".html")
     if not os.path.exists(p):
@@ -194,6 +230,10 @@ def ported_js():
 def build():
     items = be.collect(with_verify=True)
     hist = histories()
+    audit_org = defaultdict(list)
+    for (k, svc), rs in hist.items():
+        if svc in AUDIT_SVCS:
+            audit_org[k].extend(rs)
     today = date.today()
     out = []
     for it in items:
@@ -203,10 +243,23 @@ def build():
         it["hist"] = streak(hist.get((it["k"] or "", svc), []), it["adam"])
         it["days"] = (date.fromisoformat(it["end"]) - today).days
         it["tx"] = os.path.exists(os.path.join("docs", "contracts", it["adam"] + ".html"))
+        it["r5"] = None
+        # only real internal-audit contracts (some audits of accounts are filed
+        # under this service by CPV; their title says «έλεγχος χρήσης» etc.)
+        if svc == "Εσωτερικός έλεγχος" and re.search(r"εσωτερικ", be_fold(it.get("s") or "")):
+            cur = next((r for r in hist.get((it["k"] or "", svc), []) if r["adam"] == it["adam"]), None)
+            a = audit_streak(audit_org.get(it["k"] or "", []), cur) if cur else None
+            if a and a["years"] >= 4.5:
+                a["block"] = a["years"] >= 5
+                a["rule"] = RULE5
+                nx = it.get("nx") or {}
+                if it["st"] == "same":
+                    a["note"] = f"Ανανεώθηκε με τον ίδιο ({nx.get('signed')}, ΑΔΑΜ {nx.get('adam')})"
+                it["r5"] = a
         out.append({k: it.get(k) for k in ("adam", "org", "region", "s", "end", "days", "amount", "holder",
                                             "cats", "cat", "why", "clause", "cl_ev", "hist", "tx",
                                             # live check + «Ετοίμασε μελέτη» / «Μελέτη NIS2»
-                                            "k", "lo", "signed", "hv", "ih", "study", "nis2")})
+                                            "k", "lo", "signed", "hv", "ih", "study", "nis2", "r5")})
     # ── daily changes: compare with the previous run's categories ──
     first_run = not os.path.exists(STATE)
     st = {} if first_run else json.load(open(STATE, encoding="utf-8"))
@@ -236,6 +289,8 @@ def build():
     open(OUT, "w", encoding="utf-8").write(html)
     from collections import Counter
     win = [o for o in out if 60 <= o["days"] <= 183]
+    print(f"5-year rule: {sum(1 for o in out if o.get('r5') and o['r5']['block'])} blocked incumbents, "
+          f"{sum(1 for o in out if o.get('r5') and not o['r5']['block'])} borderline (4.5–5 y)")
     print(f"Wrote {OUT}: {len(out)} contracts · window 2–6m {len(win)} "
           f"{dict(Counter(o['cat'] for o in win))} · changes (7d): {sum(1 for o in out if o.get('chg'))}"
           f"{' (first run: baseline saved)' if first_run else ''}")
@@ -279,6 +334,8 @@ input{min-width:220px}
 .stamp{font-size:11px;color:var(--muted);margin-left:auto}
 .chg{display:inline-block;font-size:11px;font-weight:700;background:#123049;color:#7cc4ff;border-radius:5px;padding:2px 7px;margin-right:8px}
 .row.changed{box-shadow:inset 3px 0 0 #5db0ff}
+.r5{margin-top:8px;font-size:12.5px;border-radius:7px;padding:7px 10px}
+.r5.blk{background:#2a1530;color:#e7b6ff}.r5.bord{background:var(--panel);color:var(--text)}
 .btn{font:inherit;font-size:12px;font-weight:600;color:var(--link);background:transparent;border:1px solid var(--hair2);border-radius:6px;padding:4px 10px;cursor:pointer;margin-right:8px}
 .btn.pri{color:#0a0e14;background:#5db0ff;border:0;font-weight:700}.btn:disabled{opacity:.6;cursor:wait}
 .liveres{margin-top:8px;font-size:12.5px;border-left:2px solid var(--hair2);padding:2px 0 2px 10px}
@@ -306,6 +363,7 @@ input{min-width:220px}
     <button data-w="0-2">&lt; 2 μήνες</button>
     <button data-w="past">Έληξαν</button>
     <button data-w="chg">🔔 Αλλαγές 7 ημ.<b id="n-chg"></b></button>
+    <button data-w="r5">⚖ Κανόνας 5ετίας<b id="n-r5"></b></button>
     <button data-w="nis">NIS2 · Δήμοι χωρίς σύμβαση<b id="n-nis"></b></button>
   </div>
   <div class="seg" id="cat">
@@ -332,7 +390,7 @@ __PORTED__
 let W='2-6',C='all';
 const fmtD=s=>s?s.slice(8,10)+'/'+s.slice(5,7)+'/'+s.slice(0,4):'—';
 const amt0=v=>v==null?'':Number(v).toLocaleString('el-GR',{maximumFractionDigits:0})+' €';
-const inWin=o=>W==='chg'?!!o.chg:W==='2-6'?(o.days>=60&&o.days<=183):W==='6-12'?(o.days>183&&o.days<=366):W==='0-2'?(o.days>=0&&o.days<60):(o.days<0);
+const inWin=o=>W==='r5'?(!!o.r5&&o.days>=-120):W==='chg'?!!o.chg:W==='2-6'?(o.days>=60&&o.days<=183):W==='6-12'?(o.days>183&&o.days<=366):W==='0-2'?(o.days>=0&&o.days<60):(o.days<0);
 const svcs=[...new Set(D.flatMap(o=>o.cats||[]))].sort();
 const sel=document.getElementById('svc'); svcs.forEach(s=>{const o=document.createElement('option');o.value=s;o.textContent=s;sel.appendChild(o);});
 const LBL={free:'🟢 Καμία ένδειξη συνέχισης',call:'🟡 Θέλει τηλέφωνο πριν τη μελέτη',closed:'⚪ Κλειστή'};
@@ -362,6 +420,7 @@ function render(){
   const base=D.filter(o=>inWin(o)&&(!sv||(o.cats||[]).includes(sv))&&(!q||(o.org+' '+(o.holder||'')).toLowerCase().includes(q)));
   ['free','call','closed'].forEach(c=>document.getElementById('n-'+c).textContent=base.filter(o=>o.cat===c).length);
   document.getElementById('n-chg').textContent=D.filter(o=>o.chg).length;
+  document.getElementById('n-r5').textContent=D.filter(o=>o.r5&&o.days>=-120&&o.cat!=='closed').length;
   const rows=base.filter(o=>C==='all'||o.cat===C).sort((a,b)=>W==='chg'?(b.chg||'').localeCompare(a.chg||'')||a.days-b.days:a.days-b.days);
   const L=document.getElementById('list'); L.innerHTML='';
   if(!rows.length){L.innerHTML='<div class="empty">Καμία σύμβαση με αυτά τα φίλτρα.</div>';return;}
@@ -370,6 +429,12 @@ function render(){
     if(h){ st='<span class="streak'+(h.years>=4?' long':'')+'">'+(h.n>1?h.n+' συνεχόμενες συμβάσεις · ~'+h.years+(h.years===1?' χρόνος':' χρόνια')+' (από '+h.from+')':'1η σύμβαση με αυτόν τον ανάδοχο')+'</span>';
       if(h.chain.length>1) ch='<div class="chain">Ιστορικό: '+h.chain.map(c=>'<span class="'+(c.same?'x':'')+'">'+c.y+' '+c.h.slice(0,34)+'</span>').join(' → ')+'</div>'; }
     const ev=Object.values(o.cl_ev||{})[0];
+    let r5='';
+    if(o.r5){ const R=o.r5, y=String(R.years).replace('.',',');
+      r5='<div class="r5 '+(R.block?'blk':'bord')+'"><b>⚖ '+(R.block?'Ο ανάδοχος δεν μπορεί να ξαναμπεί':'Οριακά κάτω από 5 χρόνια')+'</b> — '+
+        y+' συνεχόμενα χρόνια ελεγκτικών/εσωτερικού ελέγχου στον φορέα (από '+fmtD(R.first)+' έως τη λήξη '+fmtD(R.end)+'). '+
+        (R.block?'Αποκλείεται από την επόμενη ανάθεση εσωτερικού ελέγχου· μπορεί να ξαναδώσει προσφορά 2 χρόνια μετά τη λήξη.':'Ο κανόνας μάλλον δεν τον αποκλείει ακόμα — θα τον αποκλείσει στην μεθεπόμενη ανάθεση.')+
+        (R.note?' <b>'+R.note+'.</b>':'')+'<div class="ev">Πηγή: '+R.rule+'. Επιβεβαίωσε τα έτη στο ΚΗΜΔΗΣ πριν το χρησιμοποιήσεις.</div></div>'; }
     const CL={free:'🟢',call:'🟡',closed:'⚪'};
     const chg=o.chg?'<span class="chg">'+(o.new?'ΝΕΑ ΣΤΗ ΛΙΣΤΑ':'ΑΛΛΑΓΗ '+CL[o.prev]+' → '+CL[o.cat])+' · '+fmtD(o.chg)+'</span>':'';
     const r=document.createElement('div'); r.className='row'+(o.chg?' changed':'');
@@ -377,7 +442,7 @@ function render(){
       '<div class="end">'+when(o)+'<span class="amt">'+amt0(o.amount)+'</span></div></div>'+
       '<div class="subj">'+o.s+'</div>'+
       '<div class="hold">Ανάδοχος: <b>'+(o.holder||'—')+'</b>'+st+'</div>'+ch+
-      '<div class="cat '+o.cat+'"><b>'+LBL[o.cat]+'</b><ul>'+o.why.map(w=>'<li>'+w+'</li>').join('')+'</ul>'+
+      r5+'<div class="cat '+o.cat+'"><b>'+LBL[o.cat]+'</b><ul>'+o.why.map(w=>'<li>'+w+'</li>').join('')+'</ul>'+
       (ev&&o.cat!=='closed'?'<div class="ev">Από τη σύμβαση: «…'+ev+'…»</div>':'')+'</div>'+
       '<div class="liveslot"></div>'+
       '<div class="links">'+(o.cat!=='closed'&&o.k?'<button class="btn" data-live="'+o.adam+'">Έλεγχος τώρα</button>':'')+
