@@ -40,7 +40,14 @@ ORGS = {
 # administrative housekeeping (travel, payments, procurement); its actual
 # audit πορίσματα on Δήμοι live on elsyn.gr and need a separate scraper.
 # The topic filter keeps this feed clean without silencing the source.
-TRUST_ORGS = {"ΕΑΔ", "ΕΑΚ"}
+TRUST_ORGS = {"ΕΑΔ"}
+# Bodies whose Διαύγεια output is mostly administrative: keep ONLY subjects
+# that name NIS2 / cybersecurity, and drop their own procurement/budget acts.
+STRICT_ORGS = {"ΕΑΚ", "ΥΠΨΗΔ"}
+STRICT_HINTS = ["κυβερνοασφάλ", "κυβερνοασφαλ", "nis2", "nis 2", "5160", "υασπε", "υ.α.σ.π.ε",
+                "ασφάλειας συστημάτων πληροφορικ", "σημαντικών περιστατικ", "βασικών και σημαντικών οντοτήτων"]
+STRICT_EXCLUDE = ["πρακτικ", "επιτροπής παρακολούθησης", "σύμβασης", "προϋπολογισμ", "αναμόρφωσ",
+                  "μετακίνησ", "διάθεση", "διάθεσης", "προμήθει", "εξαίρεση"]
 
 # Regulatory decision types.
 REG_TYPES = {
@@ -125,7 +132,11 @@ def collect():
                     break
                 for rec in recs:
                     # Trust ΕΑΔ's whole output; filter others by topic.
-                    if org_label not in TRUST_ORGS and not relevant(rec.get("subject")):
+                    subj = (rec.get("subject") or "").lower()
+                    if org_label in STRICT_ORGS:
+                        if not any(h in subj for h in STRICT_HINTS) or any(x in subj for x in STRICT_EXCLUDE):
+                            continue
+                    elif org_label not in TRUST_ORGS and not relevant(rec.get("subject")):
                         continue
                     ada = rec.get("ada")
                     if not ada or ada in found:

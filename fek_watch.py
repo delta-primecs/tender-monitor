@@ -59,7 +59,9 @@ TOPICS = {
 }
 TOPIC_RX = {k: re.compile(v) for k, v in TOPICS.items()}
 NOISE = re.compile(r"υπαγωγ\w* (?:στις διαταξεις|επενδυσ)|αναπτυξιακ\w* νομ|μετακλησ|μεταταξ|"
-                   r"ανακηρυξ|πολεοδομ|χρηση γης|κινηση\w* εκτος εδρας|υπερωριακ|καθ.? υπερβαση του υποχρεωτικου ωραριου")
+                   r"ανακηρυξ|πολεοδομ|χρηση γης|κινηση\w* εκτος εδρας|υπερωριακ|καθ.? υπερβαση του υποχρεωτικου ωραριου|"
+                   r"διαθεση\w* (?:της |των )?(?:διαδικτυακ|ηλεκτρονικ)|ειδικ\w* ηλεκτρονικ\w* εφαρμογ|"
+                   r"αναστολη\w* (?:μερους )?(?:των )?εργασιων|βραβει|υποτροφι")
 CONTENTS = re.compile(r"Π\s*Ε\s*Ρ\s*Ι\s*Ε\s*Χ\s*Ο\s*Μ\s*Ε\s*Ν\s*Α")
 
 
@@ -122,7 +124,9 @@ def contents_titles(txt):
     # the title (e.g. ΚΥΑ 1689/2025, Β΄ 2186): match topics on the first page.
     if not topics_of(t):
         first = body[:4000]
-        if topics_of(first):
+        # only for NIS2: its ΚΥΑ (1689/2025) starts with the preamble; for other
+        # topics the first page is full of routine references (ΓΚΠΔ etc.)
+        if "NIS2 / Κυβερνοασφάλεια" in topics_of(first) and re.search(r"κυβερνοασφαλ", fold(first[:1500])):
             m2 = re.search(r"Αριθμ\.[^Έ]{5,400}", first)
             shown = (m2.group(0) if m2 else t)[:700]
             return [shown + " ‖ " + first]
