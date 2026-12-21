@@ -155,11 +155,14 @@ def body_mentions(txt):
     flat = " ".join(txt.split())
     f = fold(flat)
     for law in ("5160/2024", "4795/2021", "4624/2019", "4990/2022"):
-        for m in re.finditer(re.escape(law), flat):
-            win = f[max(0, m.start() - 250): m.start() + 250]
-            if AMEND.search(win):
-                out.append("…" + flat[max(0, m.start() - 180): m.start() + 200] + "…")
-                break
+        # the law must be the OBJECT of the amendment («Τροποποίηση άρθρου 3
+        # του ν. 5160/2024», «Στον ν. 4795/2021 προστίθεται …»), not a citation
+        rx = re.compile(r"(?:τροποποιηση|αντικατασταση|προσθηκη|καταργηση|συμπληρωση)[^.»]{0,90}?"
+                        r"(?:στον|του) ν\. ?" + re.escape(law) +
+                        r"|(?:στον|ο) ν\. ?" + re.escape(law) + r"[^.]{0,40}?(?:προστιθεται|τροποποιειται|αντικαθισταται)")
+        m = rx.search(f)
+        if m:
+            out.append("…" + flat[max(0, m.start() - 60): m.start() + 300] + "…")
     return out
 
 
