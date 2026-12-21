@@ -57,8 +57,9 @@ TOPICS = {
     "Λογιστικά / Ελεγκτικά ΟΤΑ": r"ορκωτ\w* ελεγκτ|διπλογραφικ|λογιστικ\w* σχεδι\w* (?:γενικης κυβερνησης|δημοσιου)|οικονομικ\w* καταστασε\w* (?:των )?(?:δημων|οτα)|407/2010|κωδικ\w* τοπικης αυτοδιοικησης|5314/2026",
 }
 TOPIC_RX = {k: re.compile(v) for k, v in TOPICS.items()}
-NOISE = re.compile(r"υπαγωγ\w* (?:στις διαταξεις|επενδυσ)|αναπτυξιακ\w* νομ|μετακλησ|διορισμ|μεταταξ|εκλογ|"
-                   r"συσταση θεσ|ορισμος μελων|ανακηρυξ|πολεοδομ|χρηση γης")
+NOISE = re.compile(r"υπαγωγ\w* (?:στις διαταξεις|επενδυσ)|αναπτυξιακ\w* νομ|μετακλησ|μεταταξ|"
+                   r"ανακηρυξ|πολεοδομ|χρηση γης|κινηση\w* εκτος εδρας")
+CONTENTS = re.compile(r"Π\s*Ε\s*Ρ\s*Ι\s*Ε\s*Χ\s*Ο\s*Μ\s*Ε\s*Ν\s*Α")
 
 
 def pdf_text(issue, year, num):
@@ -87,11 +88,10 @@ def issue_date(txt):
 def contents_titles(txt):
     """Β΄ issue → list of decision titles from ΠΕΡΙΕΧΟΜΕΝΑ (or the single title)."""
     head = txt[:20000]
-    i = head.find("ΠΕΡ ΙΕΧΟΜΕΝΑ")
-    if i < 0:
-        i = head.find("ΠΕΡΙΕΧΟΜΕΝΑ")
+    mc = CONTENTS.search(head)
+    i = mc.start() if mc else -1
     if i >= 0:
-        block = head[i:]
+        block = head[mc.end():]
         # the contents end where the first decision body starts (a line «(1)»)
         end = re.search(r"\n\s*\(1\)\s*\n", block)
         block = block[: end.start()] if end else block[:12000]
@@ -106,13 +106,17 @@ def contents_titles(txt):
                 titles.append(t)
         if titles:
             return titles
-    # single-decision issue: the text after the header, up to the first article
-    body = re.sub(r"\s+", " ", txt[600:4000])
-    return [body[:600]]
+    # single-decision issue: «Αριθμ. …» + title, up to «Έχοντας υπόψη» / the issuer
+    body = " ".join(txt[:8000].split())
+    m = re.search(r"Αρ\. Φύλλου \d+\s*(?:ΑΠΟΦΑΣΕΙΣ|ΑΠΟΦΑΣΗ)?\s*(.{20,900}?)\s*(?:Έχοντας υπόψη|ΕΧΟΝΤΑΣ ΥΠΟΨΗ|"
+                  r"Ο ΥΠΟΥΡΓΟΣ|Η ΥΠΟΥΡΓΟΣ|ΟΙ ΥΠΟΥΡΓΟΙ|Ο ΥΦΥΠΟΥΡΓΟΣ|Η ΥΦΥΠΟΥΡΓΟΣ|Ο ΔΙΟΙΚΗΤΗΣ|Ο ΓΕΝΙΚΟΣ|Η ΓΕΝΙΚΗ|"
+                  r"Η ΟΛΟΜΕΛΕΙΑ|ΤΟ ΔΙΟΙΚΗΤΙΚΟ|Η ΕΠΙΤΡΟΠΗ|Ο ΠΡΟΕΔΡΟΣ)", body)
+    t = m.group(1) if m else body[300:900]
+    return [re.sub(r"(\w)- (\w)", r"\1\2", t)]
 
 
 def law_title(txt):
-    m = re.search(r"(N[OΟ]M[OΟ]Σ ΥΠ[’'] ?ΑΡΙΘΜ\. ?\d+)\s+(.{10,400}?)\s+Ο ΠΡΟΕΔΡΟΣ", txt[:6000], re.S)
+    m = re.search(r"(N[OΟ]M[OΟ]Σ ΥΠ[’'] ?ΑΡΙΘΜ\. ?\d+)\s+(.{10,400}?)\s+(?:Ο ΠΡΟΕΔΡΟΣ|Άρθρο|ΠΙΝΑΚΑΣ)", txt[:20000], re.S)
     if m:
         return " ".join((m.group(1) + " — " + m.group(2)).split())
     return " ".join(txt[600:1100].split())
@@ -123,14 +127,21 @@ def topics_of(text):
     return [k for k, rx in TOPIC_RX.items() if rx.search(f)]
 
 
+AMEND = re.compile(r"τροποποιειται|τροποποιουνται|αντικαθισταται|αντικαθιστανται|προστιθεται|προστιθενται|"
+                   r"καταργειται|καταργουνται|συμπληρωνεται|αναριθμειται")
+
+
 def body_mentions(txt):
-    """Α΄ laws: amendments of our laws anywhere in the text → short snippets."""
+    """Α΄ laws: an article that AMENDS one of our laws (not a mere reference)."""
     out = []
+    flat = " ".join(txt.split())
+    f = fold(flat)
     for law in ("5160/2024", "4795/2021", "4624/2019", "4990/2022"):
-        for m in re.finditer(re.escape(law), txt):
-            s = " ".join(txt[max(0, m.start() - 160): m.start() + 160].split())
-            out.append(f"…{s}…")
-            break
+        for m in re.finditer(re.escape(law), flat):
+            win = f[max(0, m.start() - 250): m.start() + 250]
+            if AMEND.search(win):
+                out.append("…" + flat[max(0, m.start() - 180): m.start() + 200] + "…")
+                break
     return out
 
 

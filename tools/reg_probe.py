@@ -1,4 +1,4 @@
-"""Dev: test fek_watch parsers on real issues. Read-only (writes nothing)."""
+"""Dev: run fek_watch parsers over a week of real Β΄ issues + some known ones. Read-only."""
 import os
 import subprocess
 import sys
@@ -7,18 +7,30 @@ sys.path.insert(0, os.getcwd())
 subprocess.run(["sudo", "apt-get", "install", "-y", "-qq", "poppler-utils"], capture_output=True)
 import fek_watch as fw  # noqa: E402
 
-for issue, num in (("2", 7601), ("2", 7600), ("2", 7550), ("2", 2186), ("2", 5472), ("1", 103), ("1", 195)):
-    year = 2024 if (issue, num) == ("1", 195) else (2025 if num in (2186, 5472) else 2026)
-    url, txt = fw.pdf_text(issue, year, num)
-    if txt is None:
-        print("MISSING", issue, num)
+cases = [("2", 2025, 2186), ("2", 2025, 5472), ("2", 2025, 463), ("2", 2025, 4250), ("1", 2024, 195), ("1", 2026, 103)]
+cases += [("2", 2026, n) for n in range(7420, 7602)]
+hits = total = 0
+for issue, year, num in cases:
+    try:
+        url, txt = fw.pdf_text(issue, year, num)
+    except Exception as e:  # noqa: BLE001
+        print("ERR", num, e)
         continue
-    print("=" * 10, fw.ISSUES[issue], num, year, fw.issue_date(txt))
+    if txt is None:
+        print("MISSING", issue, year, num)
+        continue
     if issue == "2":
         for t in fw.contents_titles(txt):
+            total += 1
             tp = fw.topics_of(t)
-            print("  ", "HIT" if tp and not fw.NOISE.search(fw.fold(t)) else "   ", tp, "|", t[:230])
+            if tp and not fw.NOISE.search(fw.fold(t)):
+                hits += 1
+                print("HIT", fw.ISSUES[issue], num, year, tp, "|", t[:260])
+            elif num in (2186, 5472, 463, 4250):
+                print("MISS", num, year, tp, "|", t[:260])
     else:
-        print("  LAW", fw.law_title(txt)[:300], fw.topics_of(fw.law_title(txt)))
+        lt = fw.law_title(txt)
+        print("LAW", num, year, fw.topics_of(lt), "|", lt[:200])
         for s in fw.body_mentions(txt):
-            print("   mention", s[:300])
+            print("   amend", s[:260])
+print("SUMMARY titles", total, "hits", hits)
