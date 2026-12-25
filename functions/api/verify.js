@@ -31,19 +31,29 @@ const json = (obj, status = 200) =>
 
 function isoDay(d) { return d.toISOString().slice(0, 10); }
 
+const sleep = ms => new Promise(z => setTimeout(z, ms));
+const PAGE_PAUSE = 450;       // ms between pages — ΚΗΜΔΗΣ answers 429 to bursts (25/12/2026)
+const MAX_FETCHES = 48;       // Cloudflare: 50 subrequests per call, retries included
+
 async function khAll(org, from, to, ep = "contract", maxPages = MAX_KH_PAGES) {
   const out = [];
-  let total = null, retried = false;
+  let total = null, fetches = 0;
   for (let page = 0; page < maxPages; page++) {
-    const r = await fetch(`${KH.replace(/contract$/, ep)}?page=${page}`, {
-      method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json" },
-      body: JSON.stringify({ organizations: [org], dateFrom: from, dateTo: to }),
-    });
+    let r = null;
+    // ΚΗΜΔΗΣ throttles (429) and has short outages (5xx): wait and retry the SAME page
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (++fetches > MAX_FETCHES) return { list: out, ok: false, total, error: "ΚΗΜΔΗΣ " + ep + ": όριο αιτημάτων (" + out.length + " από " + (total ?? "?") + ")" };
+      r = await fetch(`${KH.replace(/contract$/, ep)}?page=${page}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ organizations: [org], dateFrom: from, dateTo: to }),
+      });
+      if (r.status !== 429 && r.status < 500) break;
+      const ra = parseInt(r.headers.get("retry-after") || "", 10);
+      await sleep(Math.min(Number.isFinite(ra) ? ra * 1000 : 2000 * 2 ** attempt, 10000));
+    }
     if (r.status === 404) return { list: out, ok: true, total: 0 };
-    if (r.status >= 500 && !retried) { retried = true; page--; await new Promise(z => setTimeout(z, 1500)); continue; }
-    if (!r.ok) return { list: out, ok: false, error: "ΚΗΜΔΗΣ " + ep + " HTTP " + r.status };
-    retried = false;
+    if (!r.ok) return { list: out, ok: false, total, error: "ΚΗΜΔΗΣ " + ep + " HTTP " + r.status + (r.status === 429 ? " (πολλά αιτήματα — ξαναδοκίμασε σε 1 λεπτό)" : "") };
     const d = await r.json();
     if (page === 0) total = d.totalElements ?? null;
     for (const c of d.content || []) {
@@ -59,6 +69,7 @@ async function khAll(org, from, to, ep = "contract", maxPages = MAX_KH_PAGES) {
       });
     }
     if (d.last !== false) return { list: out, ok: total == null || out.length >= total, total };
+    await sleep(PAGE_PAUSE);
   }
   return { list: out, ok: false, total, error: ep + ": πάνω από " + maxPages * 20 + " έγγραφα" };
 }

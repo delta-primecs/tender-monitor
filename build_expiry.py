@@ -744,10 +744,24 @@ TEMPLATE = r"""<!doctype html>
       const ph=(MATCH.dv[svc]||[]).join('|');
       // one call per source (each gets its own Cloudflare subrequest budget), merged
       const base='/api/verify?org='+encodeURIComponent(t.k)+'&from='+(t.lo<TODAY?t.lo:TODAY)+'&p='+encodeURIComponent(ph)+'&ep=';
-      const parts=await Promise.all(['contract','request','notice','auction','dv'].map(async ep=>{
+      // ΚΗΜΔΗΣ one endpoint AFTER the other (in parallel it answers 429 — 25/12/2026); Διαύγεια alongside
+      const one=async ep=>{
         try{ const r=await fetch(base+ep); if(!r.ok) throw new Error('HTTP '+r.status); return await r.json(); }
         catch(e){ return ep==='dv'?{kh:{list:[],ok:true},dv:{list:[],ok:false,error:e.message}}:{kh:{list:[],ok:false,error:ep+' '+e.message},dv:{list:[],ok:true}}; }
-      }));
+      };
+      const KHN={contract:'συμβάσεις',request:'αιτήματα',notice:'προσκλήσεις',auction:'αναθέσεις'};
+      const dvP=one('dv');
+      const parts=[];
+      for(const ep of ['contract','request','notice','auction']){
+        slot.textContent='Ρωτάω ΚΗΜΔΗΣ ('+KHN[ep]+') και Διαύγεια…';
+        let x=await one(ep);
+        if(!x.kh.ok && /429/.test(x.kh.error||'')){   // still throttled: one more try after a pause
+          slot.textContent='Το ΚΗΜΔΗΣ ζήτησε παύση — ξαναδοκιμάζω ('+KHN[ep]+')…';
+          await new Promise(z=>setTimeout(z,8000)); x=await one(ep);
+        }
+        parts.push(x);
+      }
+      parts.push(await dvP);
       const d={at:(parts.find(x=>x.at)||{}).at||new Date().toISOString(),
                kh:{list:[].concat(...parts.map(x=>x.kh.list||[])),ok:parts.every(x=>x.kh.ok),error:parts.map(x=>x.kh.error).filter(Boolean).join(' · ')},
                dv:{list:[].concat(...parts.map(x=>x.dv.list||[])),ok:parts.every(x=>x.dv.ok),error:parts.map(x=>x.dv.error).filter(Boolean).join(' · ')}};
